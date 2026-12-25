@@ -1,67 +1,117 @@
-/* law-cheatsheet-pdf — 站点交互脚本 */
+/* law-exam-materials — 站点交互脚本 */
 (function () {
   'use strict';
 
-  var PDF_FILE = 'files/property-law-econ-law-cheatsheet.pdf';
-  var RAW_URL = 'https://baiqiao97.github.io/law-cheatsheet-pdf/files/property-law-econ-law-cheatsheet.pdf';
+  var list = document.getElementById('flist');
+  var q = document.getElementById('q');
+  var countEl = document.getElementById('count');
+  var emptyEl = document.getElementById('empty');
+  var catChips = document.getElementById('cat-filters');
+  var extChips = document.getElementById('ext-filters');
+  var modal = document.getElementById('pv-modal');
+  var pvTitle = document.getElementById('pv-title');
+  var pvBody = document.getElementById('pv-body');
+  var pvDl = document.getElementById('pv-dl');
+  var pvClose = document.getElementById('pv-close');
 
-  /* ---------- 复制原始文件直链 ---------- */
-  var copyBtn = document.getElementById('copy-btn');
-  var rawEl = document.getElementById('raw-url');
-  if (copyBtn && rawEl) {
-    rawEl.textContent = RAW_URL;
-    copyBtn.addEventListener('click', function () {
-      var done = function (ok) {
-        var old = copyBtn.textContent;
-        copyBtn.textContent = ok ? '已复制' : '复制失败';
-        setTimeout(function () { copyBtn.textContent = old; }, 1800);
-      };
-      var fallback = function () {
-        var ta = document.createElement('textarea');
-        ta.value = RAW_URL;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        var ok = false;
-        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-        document.body.removeChild(ta);
-        done(ok);
-      };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(RAW_URL).then(function () { done(true); }, fallback);
-      } else {
-        fallback();
-      }
+  var rows = list ? Array.prototype.slice.call(list.querySelectorAll('.frow')) : [];
+  var state = { cat: '', ext: '', q: '' };
+
+  function match(r) {
+    if (state.cat && r.getAttribute('data-cat') !== state.cat) return false;
+    if (state.ext && r.getAttribute('data-ext') !== state.ext) return false;
+    if (state.q) {
+      var hay = (r.getAttribute('data-name') || '') + ' ' + (r.getAttribute('data-cat') || '');
+      if (hay.indexOf(state.q) === -1) return false;
+    }
+    return true;
+  }
+
+  function apply() {
+    var shown = 0;
+    rows.forEach(function (r) {
+      var ok = match(r);
+      r.hidden = !ok;
+      if (ok) shown++;
+    });
+    if (countEl) countEl.textContent = shown;
+    if (emptyEl) emptyEl.hidden = shown !== 0;
+  }
+
+  function wireChips(host, key) {
+    if (!host) return;
+    host.addEventListener('click', function (ev) {
+      var btn = ev.target.closest('.chip');
+      if (!btn) return;
+      var val = btn.getAttribute('data-' + key) || '';
+      state[key] = (state[key] === val) ? '' : val;
+      host.querySelectorAll('.chip').forEach(function (c) {
+        c.classList.toggle('is-on', (c.getAttribute('data-' + key) || '') === state[key]);
+      });
+      apply();
+    });
+  }
+  wireChips(catChips, 'cat');
+  wireChips(extChips, 'ext');
+
+  if (q) {
+    q.addEventListener('input', function () {
+      state.q = q.value.trim().toLowerCase();
+      apply();
     });
   }
 
-  /* ---------- 按需载入 PDF 预览 ---------- */
-  var btn = document.getElementById('preview-btn');
-  var load = document.getElementById('preview-load');
-  var holder = document.getElementById('preview-holder');
-  var empty = document.getElementById('preview-empty');
-
-  function mountPreview() {
-    if (!holder || holder.dataset.mounted === '1') { return; }
-    var obj = document.createElement('object');
-    obj.type = 'application/pdf';
-    obj.data = PDF_FILE;
-    obj.setAttribute('aria-label', '期末背诵册 PDF 预览');
-    holder.appendChild(obj);
-    holder.dataset.mounted = '1';
-    if (empty) { empty.hidden = true; }
-    holder.hidden = false;
+  /* ---------- preview modal ---------- */
+  function closeModal() {
+    if (!modal) return;
+    modal.hidden = true;
+    if (pvBody) pvBody.innerHTML = '';
   }
 
-  if (btn) {
-    btn.addEventListener('click', function () {
-      mountPreview();
-      document.getElementById('preview').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  function openModal(url, name) {
+    if (!modal) return;
+    if (pvTitle) pvTitle.textContent = name;
+    if (pvDl) {
+      pvDl.href = url;
+      pvDl.setAttribute('download', name);
+    }
+    if (pvBody) {
+      pvBody.innerHTML = '';
+      var obj = document.createElement('object');
+      obj.type = 'application/pdf';
+      obj.data = url;
+      obj.setAttribute('aria-label', name);
+      pvBody.appendChild(obj);
+    }
+    modal.hidden = false;
+    document.body.style.overflow = 'hidden';
+  }
+
+  if (list) {
+    list.addEventListener('click', function (ev) {
+      var btn = ev.target.closest('.pv');
+      if (!btn) return;
+      ev.preventDefault();
+      openModal(btn.getAttribute('data-url'), btn.getAttribute('data-name'));
     });
   }
-  if (load) {
-    load.addEventListener('click', mountPreview);
+  if (pvClose) pvClose.addEventListener('click', closeModal);
+  if (modal) {
+    modal.addEventListener('click', function (ev) {
+      if (ev.target === modal) closeModal();
+    });
   }
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && modal && !modal.hidden) {
+      closeModal();
+      document.body.style.overflow = '';
+    }
+  });
+  if (modal) {
+    modal.addEventListener('transitionend', function () {
+      document.body.style.overflow = '';
+    });
+  }
+
+  apply();
 })();
