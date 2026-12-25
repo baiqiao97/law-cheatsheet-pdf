@@ -113,15 +113,18 @@
       pvOpen.setAttribute('download', name);
     }
     if (pvBody) {
-      pvBody.innerHTML = '';
-      /* iframe works on phones (iOS/Android render PDFs in frames), while the
-         old <object> tag is commonly blocked on mobile -> blank white box. */
-      var frame = document.createElement('iframe');
-      frame.src = url;
-      frame.title = name;
-      frame.setAttribute('allowfullscreen', '');
-      frame.setAttribute('loading', 'eager');
-      pvBody.appendChild(frame);
+      if (window.SitePreview && window.SitePreview.render) {
+        window.SitePreview.render(url, name, pvBody);
+      } else {
+        /* fallback: iframe works on phones, while <object> is often blocked */
+        pvBody.innerHTML = '';
+        var frame = document.createElement('iframe');
+        frame.src = url;
+        frame.title = name;
+        frame.setAttribute('allowfullscreen', '');
+        frame.setAttribute('loading', 'eager');
+        pvBody.appendChild(frame);
+      }
     }
     modal.classList.toggle('is-phone', isPhone);
     modal.hidden = false;
