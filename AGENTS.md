@@ -1,0 +1,113 @@
+# AGENTS.md — 站点维护说明（供 AI agent 阅读）
+
+本文件面向在 `baiqiao97/law-cheatsheet-pdf` 仓库上工作的 AI agent，说明站点机制与修改规范。
+它是维护文档，**不要**把它作为资料条目加入首页「全部资料」列表，也不要放到 `files/` 下。
+
+## 1. 托管与部署
+
+- 站点：<https://baiqiao97.github.io/law-cheatsheet-pdf/>
+- GitHub Pages 直接发布 `main` 分支根目录，无构建步骤。修改 `index.html` 或 `assets/` 后即生效，无需打包。
+- **Pages 部署有延迟（约 30–60 秒）**，且 CDN 缓存 `max-age=600`。验证线上时加随机查询参数绕过缓存：
+  `https://baiqiao97.github.io/law-cheatsheet-pdf/index.html?t=<随机值>`
+- 判断线上是否已同步：下载线上文件与本地修改后文件做字节比较，不要只看 HTTP 200（可能是缓存的旧版本）。
+
+## 2. 文件与职责
+
+```
+index.html               首页（资料清单硬编码在这里，不会自动扫描 files/ 目录）
+assets/styles.css        全站样式（含文件行、文件夹、预览弹窗样式）
+assets/app.js            搜索/分类/格式筛选、文件夹展开收起、预览弹窗调用
+assets/preview.js        通用预览引擎 window.SitePreview.render(url, name, container)
+README.md                仓库说明（给人类看的概览）
+files/法学/              法学资料
+files/经济法/            经济法资料
+files/经济法课件/        经济法课件压缩包
+files/美育美学/          美育资料
+files/property-law-econ-law-cheatsheet.pdf   站外别名的背诵册
+Release v1.0             大文件（>100 MB 或体量过大）存放处，不在仓库目录里
+```
+
+> 注意：README 中的「共 36 份资料 / 约 1.37 GB」是历史数字，与线上不完全一致。涉及统计时以 `index.html` 为准，并在增删资料时顺手同步。
+
+## 3. 新增 / 删除资料的标准流程（最容易漏的地方）
+
+1. **上传原件**到对应分类目录（路径 `files/<分类>/<文件名>`）。文件名含中文和括号，链接要用百分号编码后的 URL（页面中 `href` 与 `data-url` 都用编码后的相对路径，`download` 与 `data-name` 用原始中文文件名）。
+2. **在 `index.html` 的 `<ul class="flist" id="flist">` 中插入条目**。普通资料行模板：
+
+```html
+      <li class="frow" data-name="文件名.pdf" data-cat="法学" data-ext="pdf">
+        <div class="fmain">
+          <span class="fname">文件名.pdf</span>
+          <span class="fmeta">
+            <span class="tag">法学</span>
+            <span class="ftype">PDF</span>
+            <span class="fdate">2026-12-25</span>
+          </span>
+        </div>
+        <div class="fsize mono">1.23 MB</div>
+        <div class="fact">
+          <a class="btn btn-mini dl" href="files/...编码路径....pdf" download="文件名.pdf">下载</a>
+          <button class="btn btn-mini pv" type="button" data-url="files/...编码路径....pdf" data-name="文件名.pdf">预览</button>
+        </div>
+      </li>
+```
+
+3. **同步三处数字**（漏改会出现显示不一致）：
+   - hero 统计 `<li><strong>N</strong> 份资料</li>`：实际资料份数（文件夹内的 6 份也计入）。
+   - hero 统计 `<li><strong>M</strong> 个分类</li>` 与分类筛选按钮数量一致。
+   - 搜索框 `<span class="count" id="count">K</span>`：**初始值 = 顶层可见行数**（不含文件夹内子行；当前算法见第 4 节），JS 运行后也会自动重算。
+4. **筛选器一致性**：
+   - 分类筛选按钮 `data-cat` 取值：法学、经济法、经济法课件、美育美学。若某分类下已无任何条目，应删除该分类按钮并把「M 个分类」减 1；新增分类则反向处理。
+   - 格式筛选按钮 `data-ext`：PDF、ZIP（大写）。若某格式条目全部删除，同步删除对应格式按钮。
+   - `data-ext` 在行元素上写小写（`pdf` / `zip`），与 `app.js` 的大小写处理匹配。
+5. **删除文件时同时清理**：`index.html` 条目与链接、`README.md` 引用、空目录残留描述、以及因清空而失效的分类/格式筛选按钮。文件可能早已不在仓库而页面仍有条目（历史遗留），先用 `gh api repos/.../contents/files` 核实原件是否存在再下结论。
+
+## 4. 特殊条目：折叠文件夹「五科复习资料」
+
+- 结构：一个 `<li class="frow is-folder" id="folder-wuke" data-name="五科复习资料" data-cat="法学" data-ext="pdf">`，内部末尾有 `<ul class="sublist" hidden>`，6 个普通 `.frow` 条目放在该子列表里。
+- 首页默认只显示这个文件夹一行，点击右侧「展开 / 收起」按钮或文件夹标题区域展开/收起。
+- `app.js` 行为：
+  - 默认状态下文件夹收起；搜索或筛选时，若子项匹配会自动展开并只显示匹配子项。
+  - `apply()` 中 `#count` 统计的是可见的顶层条目（文件夹本身计 1，展开的子项不重复计入），保持此口径即可。
+  - 深链 `?preview=<data-name>` 会自动展开所在文件夹并打开预览。
+
+## 5. 通用预览引擎（`assets/preview.js`）
+
+- 零第三方依赖。ZIP 读取用自实现的中央目录解析 + 浏览器原生 `DecompressionStream('deflate-raw')`（需较新 Chrome / Edge / Firefox / Safari）。
+- 支持预览：
+  - PDF：直接 iframe 原地址（ZIP 内 PDF 用 Blob URL）。
+  - ZIP：弹窗内目录树（可折叠）+ 文件筛选框 + 点击预览内部文件，缓存已解析的压缩包。
+  - PPTX：解析 `ppt/slides/slideN.xml` 提取每页文字与配图（非原版排版）。
+  - DOCX：解析 `word/document.xml` 段落与表格。
+  - XLSX：解析共享字符串与工作表为表格。
+  - 老式 `.doc`（OLE2 的 WordDocument + Table 流 + PieceTable，GBK/UTF-16LE）与 `.ppt`（`PowerPoint Document` 记录树中的 TextCharsAtom / TextBytesAtom，过滤母版占位符）：**文字提取预览**。
+  - 图片、TXT / CSV / JSON / 文本。
+- 已知边界：
+  - 纯图形/图片型 PPT 没有文本记录时，会提示「未能提取到文字」，同时保留单文件提取下载按钮（不会强灌乱码）。
+  - `.caj`、`.emf` 等专有格式不解析，只给提示与下载。
+
+## 6. 改代码后的必做项
+
+- **递增缓存版本号**：`index.html` 中 `styles.css?v=`、`preview.js?v=`、`app.js?v=` 三处一起改成同一个新数字（当前为 `v=8`），避免老用户浏览器缓存旧脚本。若只改 `index.html` 内容不改 JS/CSS，可不改版本号。
+- 保持 `assets/app.js` 的预览兜底逻辑：`window.SitePreview` 不存在时仍能回退到 iframe 预览 PDF。
+- 代码风格与原文件一致（`app.js` 用 `var`/函数，`preview.js` 用 `async/await` 模块内聚）。
+
+## 7. 在本机上传 / 修改文件的推荐通道
+
+- **二进制文件（PDF、ZIP 等）**：MCP 的 `create_or_update_file` 只能写文本，不能传二进制。本机已安装并认证 GitHub CLI（`gh`，keyring 中存有 repo 权限 token），直接用它调 GitHub API（`api.github.com` 可达，`github.com:443` 直连/本地 git 常不通）：
+
+```bash
+# 1) 生成 payload（content 为文件的 base64）
+python -c "import base64,json;b=open(r'<本地路径>','rb').read();json.dump({'message':'Add xxx','content':base64.b64encode(b).decode()},open('p.json','w'))"
+# 2) 上传（路径中的中文用 URL 编码；更新已存在文件时 payload 需额外带当前 blob 的 sha）
+gh api --method PUT "repos/baiqiao97/law-cheatsheet-pdf/contents/files/..." --input p.json --jq '.content.size'
+```
+
+- **文本文件**：同样可用 `gh api`（带当前 `sha` 和 base64 `content`）或用 MCP `mcp__github-repo-copilot__create_or_update_file`。注意 `mcp__github__create_or_update_file` 在此环境会返回 403，不要用。
+- 上传后用 `gh api -H "Accept: application/vnd.github.raw" .../contents/<path>` 取回，与本地逐字节比较（`==` 或 md5），确认无误再宣告完成；清理本地临时 payload / 下载校验文件。
+
+## 8. 维护者要求与署名
+
+- 用户偏好简洁直接：先给结论，列出改动文件与验证结果。
+- 只处理用户明确指定的文件/条目；未经同意不要顺带删除或重排其他资料。
+- 首页「使用说明」中保留署名行：`本站所有文件由gpt6.3 astra操刀整理。`
