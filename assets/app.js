@@ -19,7 +19,9 @@
     /Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(navigator.userAgent);
 
   var rows = list ? Array.prototype.slice.call(list.querySelectorAll('.frow')) : [];
+  var folders = list ? Array.prototype.slice.call(list.querySelectorAll('.is-folder')) : [];
   var state = { cat: '', ext: '', q: '' };
+  var userOpen = {};
 
   function match(r) {
     if (state.cat && r.getAttribute('data-cat') !== state.cat) return false;
@@ -31,9 +33,35 @@
     return true;
   }
 
+  function childRows(folder) {
+    var sub = folder.querySelector('.sublist');
+    return sub ? Array.prototype.slice.call(sub.querySelectorAll('.frow')) : [];
+  }
+
   function apply() {
+    var filtering = !!(state.cat || state.ext || state.q);
     var shown = 0;
+    folders.forEach(function (f) {
+      var key = f.id || f.getAttribute('data-name');
+      var kids = childRows(f);
+      var anyKid = kids.some(match);
+      var visible = match(f) || anyKid;
+      f.hidden = !visible;
+      var open = !!userOpen[key] || (filtering && anyKid);
+      f.classList.toggle('is-open', open);
+      kids.forEach(function (r) { r.hidden = !match(r); });
+      var sub = f.querySelector('.sublist');
+      if (sub) sub.hidden = !open;
+      var btn = f.querySelector('.folder-toggle');
+      if (btn) {
+        btn.textContent = open ? '收起' : '展开';
+        btn.classList.toggle('is-open', open);
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
+      if (visible) shown++;
+    });
     rows.forEach(function (r) {
+      if (r.classList.contains('is-folder') || r.closest('.is-folder')) return;
       var ok = match(r);
       r.hidden = !ok;
       if (ok) shown++;
@@ -102,6 +130,23 @@
 
   if (list) {
     list.addEventListener('click', function (ev) {
+      var toggle = ev.target.closest('.folder-toggle');
+      if (toggle) {
+        var folder = toggle.closest('.is-folder');
+        if (!folder) return;
+        var key = folder.id || folder.getAttribute('data-name');
+        userOpen[key] = !folder.classList.contains('is-open');
+        apply();
+        return;
+      }
+      var head = ev.target.closest('.is-folder > .fmain');
+      if (head) {
+        var f = head.closest('.is-folder');
+        var id = f.id || f.getAttribute('data-name');
+        userOpen[id] = !f.classList.contains('is-open');
+        apply();
+        return;
+      }
       var btn = ev.target.closest('.pv');
       if (!btn) return;
       ev.preventDefault();
@@ -118,7 +163,12 @@
   if (wanted && list) {
     rows.forEach(function (r) {
       var btn = r.querySelector('.pv');
-      if (btn && btn.getAttribute('data-name') === wanted) btn.click();
+      if (btn && btn.getAttribute('data-name') === wanted) {
+        var f = r.closest('.is-folder');
+        if (f) userOpen[f.id || f.getAttribute('data-name')] = true;
+        apply();
+        btn.click();
+      }
     });
   }
   if (pvClose) pvClose.addEventListener('click', closeModal);
