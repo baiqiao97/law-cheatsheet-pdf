@@ -108,6 +108,19 @@
       openModal(btn.getAttribute('data-url'), btn.getAttribute('data-name'));
     });
   }
+
+  /* deep link: ?preview=<file name> opens that PDF preview straight away */
+  var wanted = null;
+  try {
+    var m = /[?&]preview=([^&]+)/.exec(window.location.search);
+    if (m) wanted = decodeURIComponent(m[1].replace(/\+/g, ' '));
+  } catch (e) { wanted = null; }
+  if (wanted && list) {
+    rows.forEach(function (r) {
+      var btn = r.querySelector('.pv');
+      if (btn && btn.getAttribute('data-name') === wanted) btn.click();
+    });
+  }
   if (pvClose) pvClose.addEventListener('click', closeModal);
   if (modal) {
     modal.addEventListener('click', function (ev) {
