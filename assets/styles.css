@@ -176,6 +176,27 @@ h1 .hl{color:var(--primary)}
 .fact .dl:hover{color:#fff;opacity:.93}
 .empty{padding:28px;text-align:center;color:var(--muted);font-size:13.5px}
 
+/* ---------- folder ---------- */
+.frow.is-folder{
+  background:linear-gradient(180deg,#fcfbf8,#fff);
+  cursor:pointer;
+}
+.frow.is-folder .fname{
+  display:flex;align-items:center;gap:9px;
+  color:var(--primary);font-weight:600;
+}
+.ficon{flex:none;color:var(--primary)}
+.frow .sublist{
+  grid-column:1 / -1;list-style:none;
+  margin:4px 0 0;padding:10px 0 0 18px;
+  border-top:1px dashed var(--line);
+  display:flex;flex-direction:column;gap:8px;
+}
+.frow .sublist[hidden]{display:none !important}
+.frow .sublist .frow{background:var(--bg);box-shadow:none}
+.frow .sublist .frow:hover{background:#fff}
+.folder-toggle.is-open{background:var(--primary);color:#fff;border-color:var(--primary)}
+
 /* ---------- release cards ---------- */
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
 .rcard{
