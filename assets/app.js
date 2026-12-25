@@ -3,7 +3,7 @@
   'use strict';
 
   var PDF_FILE = 'files/property-law-econ-law-cheatsheet.pdf';
-  var RAW_URL = 'https://raw.githubusercontent.com/baiqiao97/law-cheatsheet-pdf/main/files/property-law-econ-law-cheatsheet.pdf';
+  var RAW_URL = 'https://baiqiao97.github.io/law-cheatsheet-pdf/files/property-law-econ-law-cheatsheet.pdf';
 
   /* ---------- 复制原始文件直链 ---------- */
   var copyBtn = document.getElementById('copy-btn');
