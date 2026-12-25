@@ -66,6 +66,7 @@
     if (!modal) return;
     modal.hidden = true;
     if (pvBody) pvBody.innerHTML = '';
+    document.body.style.overflow = '';
   }
 
   function openModal(url, name) {
