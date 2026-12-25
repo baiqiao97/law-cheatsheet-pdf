@@ -108,6 +108,189 @@
     return parser.parseFromString(decoder.decode(data), 'application/xml');
   }
 
+  /* ---------- OLE2 / CFB 容器（老式 .doc / .ppt） ---------- */
+
+  var decUtf16 = new TextDecoder('utf-16le');
+  var decGbk;
+  try { decGbk = new TextDecoder('gbk'); } catch (e) { decGbk = new TextDecoder('windows-1252'); }
+
+  function readCfb(data) {
+    var bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var sig = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    for (var i = 0; i < 8; i++) if (bytes[i] !== sig[i]) throw new Error('不是有效的 OLE2 文档');
+    var sectorSize = 1 << dv.getUint16(30, true);
+    var miniSize = 1 << dv.getUint16(32, true);
+    var numFat = dv.getUint32(44, true);
+    var firstDir = dv.getUint32(48, true);
+    var cutoff = dv.getUint32(56, true);
+    var firstMiniFat = dv.getUint32(60, true);
+    var numMiniFat = dv.getUint32(64, true);
+    var firstDifat = dv.getUint32(68, true);
+    var numDifat = dv.getUint32(72, true);
+    var secOff = function (s) { return (s + 1) * sectorSize; };
+    var difat = [];
+    for (var d = 0; d < 109; d++) {
+      var v = dv.getUint32(76 + d * 4, true);
+      if (v !== 0xFFFFFFFF) difat.push(v);
+    }
+    var s = firstDifat;
+    for (var di = 0; di < numDifat && s < 0xFFFFFFFA; di++) {
+      var off = secOff(s);
+      var cnt = sectorSize / 4 - 1;
+      for (var k = 0; k < cnt; k++) difat.push(dv.getUint32(off + k * 4, true));
+      s = dv.getUint32(off + cnt * 4, true);
+    }
+    var fat = [];
+    for (var f = 0; f < Math.min(numFat, difat.length); f++) {
+      var fo = secOff(difat[f]);
+      for (var fj = 0; fj < sectorSize / 4; fj++) fat.push(dv.getUint32(fo + fj * 4, true));
+    }
+    function chain(start) {
+      var out = [];
+      var cur = start;
+      for (var n = 0; cur < 0xFFFFFFFA && n < fat.length + 1; n++) {
+        out.push(cur);
+        cur = fat[cur];
+        if (cur === undefined) break;
+      }
+      return out;
+    }
+    function readChain(start, size) {
+      var secs = chain(start);
+      var out = new Uint8Array(secs.length * sectorSize);
+      secs.forEach(function (sec, idx) {
+        var o = secOff(sec);
+        if (o + sectorSize <= bytes.length) out.set(bytes.subarray(o, o + sectorSize), idx * sectorSize);
+      });
+      return size != null ? out.subarray(0, Math.min(size, out.length)) : out;
+    }
+    var dirBytes = readChain(firstDir);
+    var dirs = [];
+    for (var p = 0; p + 128 <= dirBytes.length; p += 128) {
+      var nlen = dirBytes[p + 64] | (dirBytes[p + 65] << 8);
+      var name = nlen >= 2 ? decUtf16.decode(dirBytes.subarray(p, p + nlen - 2)) : '';
+      var type = dirBytes[p + 66];
+      var start = dirBytes[p + 116] | (dirBytes[p + 117] << 8) | (dirBytes[p + 118] << 16) | (dirBytes[p + 119] << 24);
+      var size = dirBytes[p + 120] | (dirBytes[p + 121] << 8) | (dirBytes[p + 122] << 16) | (dirBytes[p + 123] << 24);
+      dirs.push({ name: name, type: type, start: start, size: size });
+    }
+    var root = dirs.filter(function (x) { return x.type === 5; })[0];
+    var miniStream = root ? readChain(root.start, root.size) : new Uint8Array(0);
+    var miniFat = [];
+    for (var m = 0; m < numMiniFat; m++) {
+      var mo = secOff(firstMiniFat + m);
+      if (mo + sectorSize > bytes.length) break;
+      for (var mj = 0; mj < sectorSize / 4; mj++) miniFat.push(dv.getUint32(mo + mj * 4, true));
+    }
+    function readMini(start, size) {
+      var out = new Uint8Array(size);
+      var cur = start;
+      for (var pos = 0; pos < size && cur < 0xFFFFFFFA; pos += miniSize) {
+        var from = cur * miniSize;
+        if (from < miniStream.length) {
+          out.set(miniStream.subarray(from, from + Math.min(miniSize, size - pos)), pos);
+        }
+        cur = miniFat[cur];
+        if (cur === undefined) break;
+      }
+      return out;
+    }
+    var streams = {};
+    dirs.filter(function (x) { return x.type === 2; }).forEach(function (x) {
+      streams[x.name] = x.size < cutoff ? readMini(x.start, x.size) : readChain(x.start, x.size);
+    });
+    return streams;
+  }
+
+  function parseLegacyDoc(data) {
+    var streams = readCfb(data);
+    var wd = streams['WordDocument'];
+    if (!wd) throw new Error('DOC 结构不完整（缺少 WordDocument）');
+    var dv = new DataView(wd.buffer, wd.byteOffset, wd.byteLength);
+    var table = streams[dv.getUint16(0x0A, true) & 0x0200 ? '1Table' : '0Table'];
+    if (!table) throw new Error('DOC 结构不完整（缺少 Table 流）');
+    var csw = dv.getUint16(0x20, true);
+    var pos = 0x22 + csw * 2;
+    var cslw = dv.getUint16(pos, true);
+    var fcClx = dv.getUint32(pos + 2 + cslw * 4 + 266, true);
+    var lcbClx = dv.getUint32(pos + 2 + cslw * 4 + 270, true);
+    var clx = table.subarray(fcClx, fcClx + lcbClx);
+    var p = 0;
+    while (p + 3 <= clx.length && clx[p] === 0x01) {
+      var cb = clx[p + 1] | (clx[p + 2] << 8);
+      p += 3 + cb;
+    }
+    if (clx[p] !== 0x02) throw new Error('DOC 文本索引不可读');
+    var lcb = clx[p + 1] | (clx[p + 2] << 8) | (clx[p + 3] << 16) | (clx[p + 4] << 24);
+    var plc = clx.subarray(p + 5, p + 5 + lcb);
+    var tdv = new DataView(plc.buffer, plc.byteOffset, plc.byteLength);
+    var n = Math.floor((lcb - 4) / 12);
+    var out = '';
+    for (var i = 0; i < n; i++) {
+      var cp0 = tdv.getUint32(i * 4, true);
+      var cp1 = tdv.getUint32((i + 1) * 4, true);
+      var fc = tdv.getUint32(4 * (n + 1) + i * 8 + 2, true);
+      var count = cp1 - cp0;
+      if (count <= 0) continue;
+      if (fc & 0x40000000) {
+        var off = (fc & 0x3FFFFFFF) / 2;
+        out += decGbk.decode(wd.subarray(off, off + count));
+      } else {
+        var uoff = fc & 0x3FFFFFFF;
+        out += decUtf16.decode(wd.subarray(uoff, uoff + count * 2));
+      }
+    }
+    return out.replace(/\r/g, '\n').replace(/\x07/g, '\t').replace(/\0/g, '');
+  }
+
+  function parseLegacyPpt(data) {
+    var streams = readCfb(data);
+    var pd = streams['PowerPoint Document'];
+    if (!pd) throw new Error('PPT 结构不完整（缺少 PowerPoint Document）');
+    var dv = new DataView(pd.buffer, pd.byteOffset, pd.byteLength);
+    var slides = [];
+    var slideNo = 0;
+    var dummy = /单击此处编辑母版|第二级|第三级|第四级|第五级|^\s*\*\s*$|^\s*$/;
+    function addText(txt, ctx) {
+      var clean = txt.replace(/\r/g, '\n').replace(/\x0b/g, '\n').replace(/\0/g, '').trim();
+      if (!clean || dummy.test(clean)) return;
+      var no = ctx || slideNo || 1;
+      var slide = slides.filter(function (x) { return x.no === no; })[0];
+      if (!slide) { slide = { no: no, lines: [] }; slides.push(slide); }
+      slide.lines.push(clean);
+    }
+    function walk(start, end, ctx, depth) {
+      if (depth > 24) return;
+      var p = start;
+      while (p + 8 <= end) {
+        var vi = dv.getUint16(p, true);
+        var inst = vi >> 4;
+        var type = dv.getUint16(p + 2, true);
+        var len = dv.getUint32(p + 4, true);
+        var body = p + 8;
+        var next = body + len;
+        if (next > end || len === 0) { p += 8; continue; }
+        if (type === 0x0FA0) addText(decUtf16.decode(pd.subarray(body, next)), ctx);
+        else if (type === 0x0FA8) addText(decGbk.decode(pd.subarray(body, next)), ctx);
+        else if (type === 0x03EE) { slideNo++; walk(body, next, slideNo, depth + 1); }
+        else if (type === 0x0F00) { walk(body, next, inst || slideNo || 1, depth + 1); }
+        else if (type !== 0x0F9F && type !== 0x0FAA && type !== 0x0FA1 && type !== 0x0FA2 && type !== 0x0FA3 && type !== 0x0FA6 && type !== 0x0FAC) {
+          var ok = false;
+          if (body + 8 <= next) {
+            var clen = dv.getUint32(body + 4, true);
+            var ctype = dv.getUint16(body + 2, true);
+            if (clen > 0 && clen <= next - body - 8 && ctype !== 0) ok = true;
+          }
+          if (ok) walk(body, next, ctx, depth + 1);
+        }
+        p = next;
+      }
+    }
+    walk(0, pd.length, null, 0);
+    return slides;
+  }
+
   /* ---------- Office Open XML 解析 ---------- */
 
   function paraText(node) {
@@ -312,6 +495,37 @@
     });
   }
 
+  function renderLegacyDoc(container, text, title) {
+    container.appendChild(el('div', 'pv-subhead', title + ' · Word 文档（文字提取）'));
+    if (!text.trim()) {
+      note(container, '未能提取到文字', '该文档可能以图片形式保存内容，请点击上方「下载原文件」后用本地 Office / WPS 打开。');
+      return;
+    }
+    var doc = el('div', 'pv-document');
+    text.slice(0, 300000).split(/\n+/).forEach(function (line) {
+      if (line.trim()) doc.appendChild(el('p', '', line));
+    });
+    container.appendChild(doc);
+  }
+
+  function renderLegacyPpt(container, slides, title) {
+    container.appendChild(el('div', 'pv-subhead', title + ' · 幻灯片（文字提取，共 ' + slides.length + ' 页）'));
+    if (!slides.length) {
+      note(container, '未能提取到文字', '该 PPT 的幻灯片内容以图形/图片形式保存，请点击上方「下载原文件」后用本地 Office / WPS 打开。');
+      return;
+    }
+    var wrap = el('div', 'pv-slides');
+    slides.forEach(function (s) {
+      var card = el('div', 'pv-slide');
+      card.appendChild(el('div', 'pv-slide-no', '第 ' + s.no + ' 页'));
+      var body = el('div', 'pv-slide-body');
+      s.lines.forEach(function (t) { body.appendChild(el('p', '', t)); });
+      card.appendChild(body);
+      wrap.appendChild(card);
+    });
+    container.appendChild(wrap);
+  }
+
   function renderText(container, text, title, isCsv) {
     container.appendChild(el('div', 'pv-subhead', title));
     if (isCsv) {
@@ -379,6 +593,8 @@
       if (e === 'docx') return renderDocx(container, await parseDocx(data), name);
       if (e === 'pptx') return renderPptx(container, await parsePptx(data), name);
       if (e === 'xlsx') return renderXlsx(container, await parseXlsx(data), name);
+      if (e === 'doc') return renderLegacyDoc(container, parseLegacyDoc(data), name);
+      if (e === 'ppt') return renderLegacyPpt(container, parseLegacyPpt(data), name);
       var action = el('button', 'btn btn-mini pv-extract', '提取并下载此文件');
       action.type = 'button';
       action.addEventListener('click', function () {
@@ -496,7 +712,7 @@
         fillTree(q ? zip.entries.filter(function (e) { return e.name.toLowerCase().indexOf(q) !== -1; }) : zip.entries);
       });
       note(stage, '选择左侧文件以预览',
-        '支持 PPTX（幻灯片文字与图片）、DOCX（正文与表格）、XLSX、PDF、图片与文本；老式 .ppt / .doc 可单独提取下载。');
+        '支持 PPTX、DOCX、XLSX、老式 .ppt / .doc（文字提取）、PDF、图片与文本；纯图形化幻灯片可单独提取下载。');
     } catch (err) {
       status.textContent = '加载失败';
       note(stage, '压缩包加载失败', err && err.message ? err.message : String(err));
@@ -523,13 +739,15 @@
       if (IMG_EXT[e]) return renderImage(container, data, name);
       return renderText(container, decoder.decode(data), name, e === 'csv');
     }
-    if (e === 'docx' || e === 'pptx' || e === 'xlsx') {
+    if (e === 'docx' || e === 'pptx' || e === 'xlsx' || e === 'doc' || e === 'ppt') {
       var r = await fetch(url);
       if (!r.ok) throw new Error('HTTP ' + r.status);
       var buf = await r.arrayBuffer();
       if (e === 'docx') return renderDocx(container, await parseDocx(buf), name);
       if (e === 'pptx') return renderPptx(container, await parsePptx(buf), name);
-      return renderXlsx(container, await parseXlsx(buf), name);
+      if (e === 'xlsx') return renderXlsx(container, await parseXlsx(buf), name);
+      if (e === 'doc') return renderLegacyDoc(container, parseLegacyDoc(buf), name);
+      return renderLegacyPpt(container, parseLegacyPpt(buf), name);
     }
     note(container,
       '此格式暂不支持浏览器内预览（.' + (e || '未知') + '）',
@@ -544,6 +762,7 @@
       container.appendChild(loading);
       try {
         await renderDirect(container, url, name);
+        if (loading.parentNode) loading.parentNode.removeChild(loading);
       } catch (err) {
         container.innerHTML = '';
         note(container, '预览失败', err && err.message ? err.message : String(err));
