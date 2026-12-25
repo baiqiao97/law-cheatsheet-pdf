@@ -12,7 +12,11 @@
   var pvTitle = document.getElementById('pv-title');
   var pvBody = document.getElementById('pv-body');
   var pvDl = document.getElementById('pv-dl');
+  var pvOpen = document.getElementById('pv-open');
   var pvClose = document.getElementById('pv-close');
+
+  var isPhone = (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) ||
+    /Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(navigator.userAgent);
 
   var rows = list ? Array.prototype.slice.call(list.querySelectorAll('.frow')) : [];
   var state = { cat: '', ext: '', q: '' };
@@ -76,14 +80,22 @@
       pvDl.href = url;
       pvDl.setAttribute('download', name);
     }
+    if (pvOpen) {
+      pvOpen.href = url;
+      pvOpen.setAttribute('download', name);
+    }
     if (pvBody) {
       pvBody.innerHTML = '';
-      var obj = document.createElement('object');
-      obj.type = 'application/pdf';
-      obj.data = url;
-      obj.setAttribute('aria-label', name);
-      pvBody.appendChild(obj);
+      /* iframe works on phones (iOS/Android render PDFs in frames), while the
+         old <object> tag is commonly blocked on mobile -> blank white box. */
+      var frame = document.createElement('iframe');
+      frame.src = url;
+      frame.title = name;
+      frame.setAttribute('allowfullscreen', '');
+      frame.setAttribute('loading', 'eager');
+      pvBody.appendChild(frame);
     }
+    modal.classList.toggle('is-phone', isPhone);
     modal.hidden = false;
     document.body.style.overflow = 'hidden';
   }
