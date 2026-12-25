@@ -269,6 +269,77 @@ h1 .hl{color:var(--primary)}
   font-size:12px;color:var(--muted);background:var(--card);
 }
 
+/* ---------- universal preview ---------- */
+.pv-loading{padding:36px;text-align:center;color:var(--muted);font-size:13.5px}
+.pv-note{
+  background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:22px 24px;margin:6px 0;
+}
+.pv-note-title{font-size:15px;font-weight:600;color:var(--ink);margin-bottom:6px}
+.pv-note-detail{margin:0 0 14px;font-size:13px;color:var(--muted);line-height:1.7}
+.pv-extract{background:var(--primary);color:#fff;border-color:var(--primary)}
+.pv-extract:hover{color:#fff;opacity:.93}
+.pv-zip-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.pv-zip-status{font-size:12.5px;color:var(--muted);flex:1 1 180px}
+.pv-zip-search{
+  flex:0 1 220px;font-family:var(--sans);font-size:12.5px;color:var(--ink);
+  background:var(--card);border:1px solid var(--line);border-radius:8px;
+  padding:6px 10px;outline:none;
+}
+.pv-zip-search:focus{border-color:var(--primary)}
+.pv-zip-layout{
+  display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:10px;
+  min-height:440px;
+}
+.pv-zip-side,.pv-zip-stage{
+  background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:8px;overflow:auto;max-height:min(68vh,760px);
+}
+.pv-zip-stage{padding:14px}
+.pv-dir{margin:2px 0}
+.pv-dir summary{
+  cursor:pointer;font-size:13px;font-weight:600;color:var(--ink);
+  padding:5px 8px;border-radius:6px;user-select:none;
+}
+.pv-dir summary:hover{background:var(--bg)}
+.pv-dir-children{padding-left:12px;border-left:1px solid var(--line-soft);margin-left:8px}
+.pv-file{
+  display:flex;justify-content:space-between;gap:8px;align-items:center;
+  width:100%;text-align:left;border:0;background:transparent;border-radius:6px;
+  padding:6px 8px;cursor:pointer;font-family:var(--sans);
+  font-size:12.5px;color:var(--body);
+}
+.pv-file:hover{background:var(--bg)}
+.pv-file.is-active{background:var(--primary-soft);color:var(--primary);font-weight:600}
+.pv-file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pv-file-meta{font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap;flex:none}
+.pv-entry-title,.pv-subhead{
+  font-size:13.5px;font-weight:600;color:var(--ink);
+  padding-bottom:8px;margin-bottom:12px;border-bottom:1px solid var(--line-soft);
+}
+.pv-slides{display:flex;flex-direction:column;gap:12px}
+.pv-slide{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.pv-slide-no{font-family:var(--mono);font-size:11px;color:var(--primary);margin-bottom:8px}
+.pv-slide-body p{margin:0 0 6px;font-size:13.5px;color:var(--ink);line-height:1.65}
+.pv-slide-imgs{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.pv-slide-imgs img{max-width:100%;max-height:220px;border-radius:6px;border:1px solid var(--line)}
+.pv-document{max-width:72ch;font-size:14px;color:var(--ink);line-height:1.8}
+.pv-document h2,.pv-document h3{font-family:var(--serif);margin:14px 0 8px}
+.pv-document p{margin:0 0 10px}
+.pv-table{width:100%;border-collapse:collapse;font-size:12.5px;margin:10px 0}
+.pv-table th,.pv-table td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+.pv-table th{background:var(--bg);font-weight:600;color:var(--ink)}
+.pv-sheet-name{font-size:13px;color:var(--primary);margin:16px 0 6px}
+.pv-text{
+  font-family:var(--mono);font-size:12px;line-height:1.65;
+  white-space:pre-wrap;word-break:break-word;color:var(--ink);
+  background:var(--bg);border:1px solid var(--line);border-radius:8px;
+  padding:12px;margin:0;max-height:60vh;overflow:auto;
+}
+.pv-image{display:block;max-width:100%;margin:0 auto;border:1px solid var(--line);border-radius:8px}
+.pv-frame{width:100%;height:min(72vh,780px);border:1px solid var(--line);border-radius:10px;display:block;background:#fff}
+.pv-empty{padding:20px;text-align:center;color:var(--muted);font-size:12.5px}
+
 /* ---------- responsive ---------- */
 @media (max-width:768px){
   body{font-size:14.5px}
@@ -302,4 +373,8 @@ h1 .hl{color:var(--primary)}
     padding:8px 14px calc(8px + env(safe-area-inset-bottom, 0px));
     font-size:11.5px;line-height:1.5;
   }
+  .pv-zip-layout{grid-template-columns:1fr;min-height:0}
+  .pv-zip-side{max-height:220px}
+  .pv-zip-stage{max-height:none}
+  .pv-zip-search{flex:1 1 100%}
 }
