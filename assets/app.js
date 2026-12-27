@@ -166,7 +166,7 @@
   if (wanted && list) {
     rows.forEach(function (r) {
       var btn = r.querySelector('.pv');
-      if (btn && btn.getAttribute('data-name') === wanted) {
+      if (btn && (btn.getAttribute('data-name') === wanted || btn.getAttribute('data-legacy-name') === wanted)) {
         var f = r.closest('.is-folder');
         if (f) userOpen[f.id || f.getAttribute('data-name')] = true;
         apply();
