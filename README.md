@@ -5,7 +5,7 @@
 | 项目 | 地址 |
 | --- | --- |
 | 在线站点 | <https://baiqiao97.github.io/law-cheatsheet-pdf/> |
-| 资料下载 | 站点「全部资料」清单，每项均可直接下载，PDF 支持在线预览 |
+| 资料下载 | 站点「全部资料」清单，每项均可直接下载，PDF / ZIP 等支持在线预览 |
 | 大部头资料 | [Release v1.0](https://github.com/baiqiao97/law-cheatsheet-pdf/releases/tag/v1.0)（美育讲义、经济法学第三版、荣国权讲义、经济法课件全量包） |
 | 源码打包 | <https://github.com/baiqiao97/law-cheatsheet-pdf/archive/refs/heads/main.zip> |
 
@@ -33,7 +33,6 @@ assets/app.js                 搜索 / 筛选 / 预览弹窗逻辑
 assets/preview.js             通用预览引擎（ZIP、PPTX/DOCX/XLSX、老式 PPT/DOC 文字提取等）
 files/                        资料原件，按分类分目录存放
   法学/  经济法/  经济法课件/  美育美学/
-template.html                 页面模板（由脚本填充资料清单后生成 index.html）
 ```
 
 页面与 PDF 同源发布，`index.html` 中的相对路径在任何子路径部署下均可用。
