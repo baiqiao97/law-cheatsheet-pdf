@@ -21,7 +21,10 @@
   var rows = list ? Array.prototype.slice.call(list.querySelectorAll('.frow')) : [];
   var folders = list ? Array.prototype.slice.call(list.querySelectorAll('.is-folder')) : [];
   var state = { cat: '', ext: '', q: '' };
-  var userOpen = {};
+  // Keep ordinary browsing preferences separate from manual toggles of current results.
+  var userOpen = Object.create(null), filteredOpen = Object.create(null);
+  function isFiltering() { return !!(state.cat || state.ext || state.q); }
+  function resetFilteredOpen() { filteredOpen = Object.create(null); }
 
   // Index text once. Each entry represents one downloadable file; folders are containers.
   var releaseSection = document.getElementById('big');
@@ -37,10 +40,16 @@
   }
   var searchIndex = new WeakMap();
   rows.concat(releaseCards).forEach(function (el) { searchIndex.set(el, searchText(el)); });
+  function queryMatches(text) {
+    if (!state.q) return true;
+    // Common course-name abbreviations, not fuzzy matches across other subjects.
+    var expanded = state.q.replace(/民诉(?:法)?/g, '民事诉讼法').replace(/刑诉(?:法)?/g, '刑事诉讼法');
+    return text.indexOf(state.q) !== -1 || text.indexOf(expanded) !== -1;
+  }
   function match(el, inheritedQueryMatch) {
     if (state.cat && el.getAttribute('data-cat') !== state.cat) return false;
     if (state.ext && lower(el.getAttribute('data-ext')) !== lower(state.ext)) return false;
-    return !state.q || inheritedQueryMatch === true || searchIndex.get(el).indexOf(state.q) !== -1;
+    return inheritedQueryMatch === true || queryMatches(searchIndex.get(el));
   }
 
   function childRows(folder) {
@@ -49,21 +58,30 @@
   }
 
   function apply() {
-    var filtering = !!(state.cat || state.ext || state.q);
+    var filtering = isFiltering();
     var shown = 0;
     folders.forEach(function (f) {
       var key = f.id || f.getAttribute('data-name');
       var kids = childRows(f);
       // Searching the folder title must reveal its contents, still subject to the active chips.
-      var groupQuery = !!state.q && lower(f.getAttribute('data-name')).indexOf(state.q) !== -1;
+      var groupQuery = !!state.q && queryMatches(lower(f.getAttribute('data-name')));
       var hits = kids.filter(function (r) { return match(r, groupQuery); });
       var visible = hits.length > 0;
       f.hidden = !visible;
-      var open = !!userOpen[key] || (filtering && visible);
+      // During filtering the list auto-expands unless the visitor explicitly
+      // collapsed this group. A new filter reveals its newly matching results.
+      var open = filtering
+        ? (typeof filteredOpen[key] === 'boolean' ? filteredOpen[key] : visible)
+        : !!userOpen[key];
       f.classList.toggle('is-open', open);
       kids.forEach(function (r) { r.hidden = hits.indexOf(r) === -1; });
       var sub = f.querySelector('.sublist');
       if (sub) sub.hidden = !open;
+      var size = f.querySelector('.fsize');
+      if (size) {
+        size.textContent = (filtering && hits.length !== kids.length ? hits.length + ' / ' + kids.length : kids.length) + ' 份 PDF';
+        size.title = filtering ? '匹配 ' + hits.length + ' 份，共 ' + kids.length + ' 份' : '共 ' + kids.length + ' 份';
+      }
       var btn = f.querySelector('.folder-toggle');
       if (btn) {
         btn.textContent = open ? '收起' : '展开';
@@ -92,16 +110,24 @@
     if (emptyEl) emptyEl.hidden = shown !== 0;
   }
 
+  function syncChips(host, key) {
+    if (!host) return;
+    host.querySelectorAll('.chip').forEach(function (c) {
+      var selected = (c.getAttribute('data-' + key) || '') === state[key];
+      c.classList.toggle('is-on', selected);
+      c.setAttribute('aria-pressed', String(selected));
+    });
+  }
   function wireChips(host, key) {
     if (!host) return;
     host.addEventListener('click', function (ev) {
       var btn = ev.target.closest('.chip');
       if (!btn) return;
       var val = btn.getAttribute('data-' + key) || '';
-      state[key] = (state[key] === val) ? '' : val;
-      host.querySelectorAll('.chip').forEach(function (c) {
-        c.classList.toggle('is-on', (c.getAttribute('data-' + key) || '') === state[key]);
-      });
+      var next = (state[key] === val) ? '' : val;
+      if (next !== state[key]) resetFilteredOpen();
+      state[key] = next;
+      syncChips(host, key);
       apply();
     });
   }
@@ -110,9 +136,45 @@
 
   if (q) {
     q.addEventListener('input', function () {
-      state.q = q.value.trim().toLowerCase();
+      var next = q.value.trim().toLowerCase();
+      if (next !== state.q) resetFilteredOpen();
+      state.q = next;
       apply();
     });
+  }
+  function clearFilters() {
+    state.cat = state.ext = state.q = '';
+    if (q) q.value = '';
+    resetFilteredOpen();
+    syncChips(catChips, 'cat');
+    syncChips(extChips, 'ext');
+    apply();
+  }
+  // These anchors represent the complete lists, never hidden search targets.
+  document.querySelectorAll('a[href="#all"], a[href="#big"]').forEach(function (a) {
+    a.addEventListener('click', function (ev) {
+      if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+      clearFilters();
+    });
+  });
+  var resetBtn = document.getElementById('reset-filters');
+  if (resetBtn) resetBtn.addEventListener('click', function () {
+    clearFilters();
+    if (q) q.focus();
+  });
+  // Handle back/forward or a manually entered fragment when a filter hid it.
+  window.addEventListener('hashchange', function () {
+    var target = (location.hash === '#all') ? ordinarySection : (location.hash === '#big') ? releaseSection : null;
+    if (target && target.hidden) {
+      clearFilters();
+      target.scrollIntoView();
+    }
+  });
+  function toggleFolder(folder) {
+    var key = folder.id || folder.getAttribute('data-name');
+    var preferences = isFiltering() ? filteredOpen : userOpen;
+    preferences[key] = !folder.classList.contains('is-open');
+    apply();
   }
 
   /* ---------- preview modal ---------- */
@@ -174,17 +236,12 @@
       if (toggle) {
         var folder = toggle.closest('.is-folder');
         if (!folder) return;
-        var key = folder.id || folder.getAttribute('data-name');
-        userOpen[key] = !folder.classList.contains('is-open');
-        apply();
+        toggleFolder(folder);
         return;
       }
       var head = ev.target.closest('.is-folder > .fmain');
       if (head) {
-        var f = head.closest('.is-folder');
-        var id = f.id || f.getAttribute('data-name');
-        userOpen[id] = !f.classList.contains('is-open');
-        apply();
+        toggleFolder(head.closest('.is-folder'));
         return;
       }
       var btn = ev.target.closest('.pv');

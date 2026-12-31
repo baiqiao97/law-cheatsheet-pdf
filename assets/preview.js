@@ -60,8 +60,8 @@
   function fmtSize(n) {
     if (n == null) return '';
     if (n < 1024) return n + ' B';
-    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-    return (n / 1048576).toFixed(2) + ' MB';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KiB';
+    return (n / 1048576).toFixed(2) + ' MiB';
   }
 
   function el(tag, cls, text) {
@@ -88,6 +88,18 @@
 
   /* ---------- 零依赖 ZIP 读取（中央目录 + STORE / DEFLATE） ---------- */
 
+  var crcTable = new Uint32Array(256);
+  for (var n = 0; n < 256; n++) {
+    var c = n;
+    for (var bit = 0; bit < 8; bit++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  function verifyCRC(bytes, expected) {
+    var crc = 0xffffffff;
+    for (var n = 0; n < bytes.length; n++) crc = crcTable[(crc ^ bytes[n]) & 255] ^ (crc >>> 8);
+    if (((crc ^ 0xffffffff) >>> 0) !== expected) throw new Error('ZIP 条目 CRC32 校验失败，文件可能损坏；请重新下载原压缩包。');
+  }
+
   async function readZip(buffer, owner) {
     check(owner);
     var bytes = new Uint8Array(buffer);
@@ -95,27 +107,38 @@
     var eocd = -1;
     var min = Math.max(0, bytes.length - 65557);
     for (var i = bytes.length - 22; i >= min; i--) {
-      if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+      if (dv.getUint32(i, true) === 0x06054b50 && i + 22 + dv.getUint16(i + 20, true) === bytes.length) { eocd = i; break; }
     }
     if (eocd < 0) throw new Error('不是有效的 ZIP 文件');
     var cdSize = dv.getUint32(eocd + 12, true);
     var cdOff = dv.getUint32(eocd + 16, true);
-    var entries = [];
-    var p = cdOff;
-    while (p + 46 <= cdOff + cdSize && dv.getUint32(p, true) === 0x02014b50) {
+    var declared = dv.getUint16(eocd + 10, true);
+    if (dv.getUint16(eocd + 4, true) !== 0 || dv.getUint16(eocd + 6, true) !== 0 ||
+        dv.getUint16(eocd + 8, true) !== declared || declared === 65535 || cdOff + cdSize > eocd) {
+      throw new Error('ZIP 中央目录不完整，或采用不支持的分卷/ZIP64 格式；请下载原文件。');
+    }
+    var entries = [], parsed = 0;
+    var p = cdOff, end = cdOff + cdSize;
+    while (p < end) {
+      if (p + 46 > end || dv.getUint32(p, true) !== 0x02014b50 || parsed >= declared)
+        throw new Error('ZIP 中央目录损坏，请下载原文件。');
+      parsed++;
       var method = dv.getUint16(p + 10, true);
+      var crc = dv.getUint32(p + 16, true);
       var csize = dv.getUint32(p + 20, true);
       var usize = dv.getUint32(p + 24, true);
       var nlen = dv.getUint16(p + 28, true);
       var elen = dv.getUint16(p + 30, true);
       var clen = dv.getUint16(p + 32, true);
       var localOff = dv.getUint32(p + 42, true);
+      if (p + 46 + nlen + elen + clen > end) throw new Error('ZIP 中央目录条目不完整，请下载原文件。');
       var name = decoder.decode(bytes.subarray(p + 46, p + 46 + nlen));
       p += 46 + nlen + elen + clen;
       if (name.charAt(name.length - 1) === '/') continue;
       if (entries.length >= 6000 || name.split('/').length > 50) throw new Error('目录过大，请下载原文件。');
-      entries.push({ name: name, method: method, csize: csize, usize: usize, localOff: localOff });
+      entries.push({ name: name, method: method, csize: csize, usize: usize, crc: crc, localOff: localOff });
     }
+    if (parsed !== declared) throw new Error('ZIP 中央目录文件数量不匹配，请下载原文件。');
     return { bytes: bytes, dv: dv, entries: entries, owner: owner };
   }
 
@@ -131,6 +154,7 @@
     var raw = zip.bytes.subarray(start, start + entry.csize);
     if (entry.method === 0) {
       if (raw.length !== entry.usize) throw new Error('ZIP 条目长度不匹配。');
+      verifyCRC(raw, entry.crc);
       owner.expanded += raw.length; return raw;
     }
     if (entry.method === 8) {
@@ -141,6 +165,7 @@
       var stream = new Blob([raw]).stream().pipeThrough(ds);
       var bytes = new Uint8Array(await readBytes(new Response(stream), Math.min(budget, entry.usize), owner));
       if (bytes.length !== entry.usize) throw new Error('ZIP 条目长度不匹配。');
+      verifyCRC(bytes, entry.crc);
       owner.expanded += bytes.length; return bytes;
     }
     throw new Error('不支持的 ZIP 压缩方式：' + entry.method);
@@ -440,43 +465,136 @@
     return blocks;
   }
 
+  // Keep table previews responsive and never silently compress sparse coordinates.
+  var tableRows = 500, tableCols = 128, tableCells = 24000, tableSheets = 32;
+  var tableTextLimit = 2000000, tableFieldLimit = 20000;
+  function xmlElements(node, name) {
+    return node.getElementsByTagNameNS('*', name);
+  }
+  function checkedXml(data) {
+    var xml = xmlOf(data);
+    if (xmlElements(xml, 'parsererror').length) throw new Error('Office XML 无法读取，请下载原文件。');
+    return xml;
+  }
+  function xlsxString(node) {
+    var out = '';
+    var ts = xmlElements(node, 't');
+    for (var i = 0; i < ts.length; i++) {
+      // Phonetic annotations are metadata, not extra characters in a cell.
+      if (ts[i].parentNode.localName !== 'rPh') out += ts[i].textContent || '';
+    }
+    return out;
+  }
+  function xlsxTarget(target) {
+    // Relationship targets are local package paths only; never fetch remote data.
+    if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.indexOf('\\') !== -1) return '';
+    var parts = (target.charAt(0) === '/' ? target.slice(1) : 'xl/' + target).split('/');
+    var clean = [];
+    for (var i = 0; i < parts.length; i++) {
+      if (!parts[i] || parts[i] === '.') continue;
+      if (parts[i] === '..') {
+        if (!clean.length) return '';
+        clean.pop();
+      } else clean.push(parts[i]);
+    }
+    return clean.join('/');
+  }
+  async function xlsxSheetList(zip, byName) {
+    var fallback = zip.entries.filter(function (e) {
+      return /^xl\/worksheets\/sheet\d+\.xml$/.test(e.name);
+    }).sort(function (a, b) {
+      return Number(/sheet(\d+)\.xml$/.exec(a.name)[1]) - Number(/sheet(\d+)\.xml$/.exec(b.name)[1]);
+    }).map(function (e) { return { name: baseName(e.name) + '（内部文件名）', entry: e }; });
+    if (!byName['xl/workbook.xml'] || !byName['xl/_rels/workbook.xml.rels']) {
+      return { sheets: fallback, warning: '缺少工作簿目录，以下内部文件名和顺序可能不同于原工作簿。' };
+    }
+    var book = checkedXml(await readEntry(zip, byName['xl/workbook.xml']));
+    var rels = checkedXml(await readEntry(zip, byName['xl/_rels/workbook.xml.rels']));
+    var map = Object.create(null);
+    var refs = xmlElements(rels, 'Relationship');
+    for (var i = 0; i < refs.length; i++) {
+      if (/\/worksheet$/.test(refs[i].getAttribute('Type') || '') && refs[i].getAttribute('TargetMode') !== 'External') {
+        map[refs[i].getAttribute('Id')] = xlsxTarget(refs[i].getAttribute('Target'));
+      }
+    }
+    var sheets = [], skipped = 0;
+    var names = xmlElements(book, 'sheet');
+    for (var j = 0; j < names.length; j++) {
+      var rid = names[j].getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ||
+        names[j].getAttributeNS('http://purl.oclc.org/ooxml/officeDocument/relationships', 'id');
+      var entry = byName[map[rid]];
+      if (entry) {
+        var sheetName = names[j].getAttribute('name') || baseName(entry.name) + '（内部文件名）';
+        sheets.push({ name: sheetName, entry: entry });
+      } else skipped++;
+    }
+    return { sheets: sheets, warning: skipped ? '有 ' + skipped + ' 个工作表无法识别或不是普通工作表，需下载原工作簿查看。' : '' };
+  }
+  function columnNumber(ref) {
+    var m = /^([A-Z]{1,3})[1-9]\d*$/i.exec(ref || '');
+    if (!m) return null;
+    var n = 0, str = m[1].toUpperCase();
+    for (var i = 0; i < str.length; i++) n = n * 26 + str.charCodeAt(i) - 64;
+    return n - 1;
+  }
+  function columnName(n) {
+    var s = '';
+    for (n += 1; n; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s;
+    return s;
+  }
   async function parseXlsx(data, owner) {
     var zip = await readZip(toArrayBuffer(data), owner);
-    var byName = {};
+    var byName = Object.create(null);
     zip.entries.forEach(function (e) { byName[e.name] = e; });
     var shared = [];
     if (byName['xl/sharedStrings.xml']) {
-      var sx = xmlOf(await readEntry(zip, byName['xl/sharedStrings.xml']));
-      var sis = sx.getElementsByTagName('si');
-      for (var i = 0; i < sis.length; i++) {
-        var t = '';
-        var ts = sis[i].getElementsByTagName('t');
-        for (var j = 0; j < ts.length; j++) t += ts[j].textContent || '';
-        shared.push(t);
-      }
+      var sx = checkedXml(await readEntry(zip, byName['xl/sharedStrings.xml']));
+      shared = xmlElements(sx, 'si');
     }
-    var sheets = zip.entries.filter(function (e) {
-      return /^xl\/worksheets\/sheet\d+\.xml$/.test(e.name);
-    }).sort(function (a, b) { return a.name.localeCompare(b.name); });
-    var out = [];
-    for (var s = 0; s < sheets.length; s++) {
-      var xml = xmlOf(await readEntry(zip, sheets[s]));
-      var rows = [];
-      var rs = xml.getElementsByTagName('row');
+    var book = await xlsxSheetList(zip, byName);
+    var out = [], remaining = tableCells, textRemaining = tableTextLimit, limited = book.sheets.length > tableSheets;
+    for (var s = 0; s < Math.min(tableSheets, book.sheets.length); s++) {
+      check(owner);
+      if (remaining <= 0 || textRemaining <= 0) { limited = true; break; }
+      var xml = checkedXml(await readEntry(zip, book.sheets[s].entry));
+      var rows = [], columns = 0, rs = xmlElements(xml, 'row'), nextRow = 0;
       for (var r = 0; r < rs.length; r++) {
-        var cells = [];
-        var cs = rs[r].getElementsByTagName('c');
+        var rowRef = rs[r].getAttribute('r');
+        var rn = rowRef === null ? nextRow : Number(rowRef) - 1;
+        if (!Number.isSafeInteger(rn) || rn < nextRow) throw new Error('工作表行号无效，请下载原文件。');
+        nextRow = rn + 1;
+        if (rn >= tableRows || remaining <= 0 || textRemaining <= 0) { limited = true; break; }
+        while (rows.length <= rn) rows.push([]);
+        var cells = rows[rn], cs = xmlElements(rs[r], 'c'), nextCol = 0;
         for (var c = 0; c < cs.length; c++) {
-          var v = cs[c].getElementsByTagName('v');
-          var val = v.length ? v[0].textContent || '' : '';
-          if (cs[c].getAttribute('t') === 's') val = shared[parseInt(val, 10)] || '';
-          cells.push(val);
+          var ref = cs[c].getAttribute('r');
+          var cn = ref === null ? nextCol : columnNumber(ref);
+          if (cn === null || cn < nextCol) throw new Error('工作表列号无效，请下载原文件。');
+          nextCol = cn + 1;
+          if (cn >= tableCols || cn + 1 > remaining + cells.length || textRemaining <= 0) { limited = true; break; }
+          while (cells.length <= cn) { cells.push(''); remaining--; }
+          var cell = cs[c], type = cell.getAttribute('t');
+          var v = xmlElements(cell, 'v'), val = v.length ? v[0].textContent || '' : '';
+          if (type === 'inlineStr') val = xlsxString(cell);
+          else if (type === 's') {
+            var idx = /^\d+$/.test(val) ? Number(val) : -1;
+            if (!Number.isSafeInteger(idx) || idx < 0 || idx >= shared.length) throw new Error('工作表引用的共享文本缺失，请下载原文件。');
+            val = xlsxString(shared[idx]);
+          } else if (type === 'b') val = val === '1' ? 'TRUE' : (val === '0' ? 'FALSE' : val);
+          if (val === '') {
+            var formula = xmlElements(cell, 'f');
+            if (formula.length && formula[0].textContent) val = '=' + formula[0].textContent + '（未计算）';
+          }
+          var take = Math.min(tableFieldLimit, textRemaining);
+          if (val.length > take) { val = val.slice(0, take) + '…（截断）'; limited = true; }
+          textRemaining -= Math.min(val.length, take);
+          cells[cn] = val;
+          columns = Math.max(columns, cn + 1);
         }
-        rows.push(cells);
       }
-      out.push({ name: baseName(sheets[s].name), rows: rows });
+      out.push({ name: book.sheets[s].name, rows: rows, columns: columns });
     }
-    return out;
+    return { sheets: out, total: book.sheets.length, warning: book.warning, limited: limited };
   }
 
   /* ---------- 渲染各类内容 ---------- */
@@ -527,25 +645,37 @@
     container.appendChild(doc);
   }
 
-  function renderXlsx(container, sheets, title) {
-    container.appendChild(el('div', 'pv-subhead', title + ' · ' + sheets.length + ' 个工作表'));
-    sheets.forEach(function (sh) {
+  function renderXlsx(container, book, title) {
+    container.appendChild(el('div', 'pv-subhead', title + ' · 普通工作表 ' + book.sheets.length + ' / ' + book.total));
+    note(container, '表格为基础数据预览', '保留工作表名称、行列位置和文本；不重新计算公式，不还原日期、金额等显示格式及图片、图表、批注。以原文件为准。');
+    if (book.warning) note(container, '部分内容未显示', book.warning);
+    if (book.limited) note(container, '预览已截断', '最多显示 32 个工作表、每表前 500 行和 128 列、合计 24000 个单元格，另有限制文本长度。请下载原文件。');
+    book.sheets.forEach(function (sh) {
       container.appendChild(el('h4', 'pv-sheet-name', sh.name));
       var tbl = document.createElement('table');
       tbl.className = 'pv-table';
-      sh.rows.forEach(function (row) {
+      var thead = document.createElement('thead'), headers = document.createElement('tr');
+      headers.appendChild(el('th', '', '行'));
+      for (var c = 0; c < sh.columns; c++) {
+        var th = el('th', '', columnName(c));
+        th.scope = 'col'; headers.appendChild(th);
+      }
+      thead.appendChild(headers); tbl.appendChild(thead);
+      var tbody = document.createElement('tbody');
+      sh.rows.forEach(function (row, i) {
         var tr = document.createElement('tr');
+        var head = el('th', '', String(i + 1)); head.scope = 'row'; tr.appendChild(head);
         row.forEach(function (cell) { tr.appendChild(el('td', '', cell)); });
-        tbl.appendChild(tr);
+        tbody.appendChild(tr);
       });
-      container.appendChild(tbl);
+      tbl.appendChild(tbody); container.appendChild(tbl);
     });
   }
 
-  function renderLegacyDoc(container, text, title) {
+  function renderLegacyDoc(container, text, title, inZip) {
     container.appendChild(el('div', 'pv-subhead', title + ' · Word 文档（文字提取）'));
     if (!text.trim()) {
-      note(container, '未能提取到文字', '该文档可能以图片形式保存内容，请点击上方「下载原文件」后用本地 Office / WPS 打开。');
+      note(container, '未能提取到文字', '该文档可能以图片形式保存内容，请点击上方「' + (inZip ? '提取并下载此文件' : '下载原文件') + '」后用本地 Office / WPS 打开。');
       return;
     }
     var doc = el('div', 'pv-document');
@@ -555,10 +685,10 @@
     container.appendChild(doc);
   }
 
-  function renderLegacyPpt(container, slides, title) {
+  function renderLegacyPpt(container, slides, title, inZip) {
     container.appendChild(el('div', 'pv-subhead', title + ' · 幻灯片（文字提取，共 ' + slides.length + ' 页）'));
     if (!slides.length) {
-      note(container, '未能提取到文字', '该 PPT 的幻灯片内容以图形/图片形式保存，请点击上方「下载原文件」后用本地 Office / WPS 打开。');
+      note(container, '未能提取到文字', '该 PPT 的幻灯片内容以图形/图片形式保存，请点击上方「' + (inZip ? '提取并下载此文件' : '下载原文件') + '」后用本地 Office / WPS 打开。');
       return;
     }
     var wrap = el('div', 'pv-slides');
@@ -573,21 +703,118 @@
     container.appendChild(wrap);
   }
 
+  function csvSeparator(text) {
+    // Standard comma-separated CSV is preferred. Retain TSV / semicolon support
+    // if the first logical record contains those separators but no commas.
+    var quoted = false, commas = 0, tabs = 0, semis = 0;
+    for (var i = 0; i < Math.min(text.length, tableTextLimit); i++) {
+      var ch = text.charAt(i);
+      if (ch === '"') {
+        if (quoted && text.charAt(i + 1) === '"') i++;
+        else quoted = !quoted;
+      } else if (!quoted) {
+        if (ch === '\r' || ch === '\n') break;
+        if (ch === ',') commas++;
+        else if (ch === '\t') tabs++;
+        else if (ch === ';') semis++;
+      }
+    }
+    return commas ? ',' : (tabs ? '\t' : (semis ? ';' : ','));
+  }
+  function parseCsv(text) {
+    if (text.charAt(0) === '\uFEFF') text = text.slice(1);
+    var sep = csvSeparator(text), rows = [], row = [], total = 0, limited = false;
+    var field = '', quoted = false, closedQuote = false, fieldCut = false, pending = false;
+    function addChar(ch) {
+      if (field.length < tableFieldLimit) field += ch;
+      else { fieldCut = true; limited = true; }
+    }
+    function addField() {
+      if (row.length < tableCols) row.push(field + (fieldCut ? '…（截断）' : ''));
+      else limited = true;
+      field = ''; quoted = false; closedQuote = false; fieldCut = false;
+    }
+    function addRow() {
+      addField();
+      if (rows.length >= tableRows || total + row.length > tableCells) { limited = true; return false; }
+      rows.push(row); total += row.length; row = []; pending = false; return true;
+    }
+    var cap = Math.min(text.length, tableTextLimit), complete = true;
+    for (var i = 0; i < cap; i++) {
+      var ch = text.charAt(i); pending = true;
+      if (quoted) {
+        if (ch === '"') {
+          if (text.charAt(i + 1) === '"') { i++; addChar('"'); }
+          else { quoted = false; closedQuote = true; }
+        } else addChar(ch);
+      } else if (ch === sep) addField();
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && text.charAt(i + 1) === '\n') i++;
+        if (!addRow()) { complete = false; break; }
+        if ((rows.length >= tableRows || total >= tableCells) && i + 1 < text.length) {
+          limited = true; complete = false; break;
+        }
+      } else if (ch === '"' && !field.length && !closedQuote && !fieldCut) quoted = true;
+      else if (closedQuote || ch === '"') throw new Error('CSV 引号格式不完整，请下载原文件。');
+      else addChar(ch);
+    }
+    if (complete && cap === text.length) {
+      if (quoted) throw new Error('CSV 引号格式不完整，请下载原文件。');
+      if (pending) addRow();
+    } else if (cap < text.length) limited = true;
+    return { rows: rows, limited: limited };
+  }
+  // This fallback is only for user-visible plain text. ZIP filenames,
+  // OOXML internals and other binary formats retain their own parsers.
+  function decodeTextFile(data) {
+    var bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    var encoding = '';
+    if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) encoding = 'UTF-8';
+    else if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'UTF-16LE';
+    else if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'UTF-16BE';
+    var text, assumed = false;
+    function decode(label) { return new TextDecoder(label, { fatal: true }).decode(bytes); }
+    if (encoding) {
+      try { text = decode(encoding); }
+      catch (err) { throw new Error('文本的 ' + encoding + ' 编码标记与数据不符，无法可靠解码；请下载原文件。'); }
+    } else {
+      try { text = decode('UTF-8'); }
+      catch (err) {
+        try { text = decode('GB18030'); assumed = true; }
+        catch (err2) { throw new Error('无法识别文本编码（UTF-8、带标记的 UTF-16、GB18030 均未能可靠解码），请下载原文件。'); }
+      }
+    }
+    // NULs and uncommon C0 controls strongly suggest binary data or an
+    // unsupported encoding, e.g. UTF-16 without a byte-order mark.
+    if (/[\u0000-\u0008\u000b\u000e-\u001f]/.test(text))
+      throw new Error('文本含不适合直接显示的控制字符，可能为其他编码或二进制数据；请下载原文件。');
+    return { text: text, assumed: assumed };
+  }
+  function renderDecodedText(container, data, name, isCsv) {
+    var decoded = decodeTextFile(data);
+    if (decoded.assumed) note(container, '编码提示', '文件不是有效 UTF-8；以下按 GB18030（兼容 GBK）尝试解码，编码未经确认。如显示异常，请下载原文件并在本地选择编码。');
+    return renderText(container, decoded.text, name, isCsv);
+  }
+
   function renderText(container, text, title, isCsv) {
     container.appendChild(el('div', 'pv-subhead', title));
     if (isCsv) {
-      var lines = text.split(/\r?\n/).filter(function (l) { return l.trim(); });
+      var csv = parseCsv(text);
+      if (csv.limited) note(container, '预览已截断', '仅显示前部有限行列和文本内容，请下载原文件查看完整表格。');
       var tbl = document.createElement('table');
       tbl.className = 'pv-table';
-      lines.slice(0, 500).forEach(function (line, idx) {
+      csv.rows.forEach(function (row, idx) {
         var tr = document.createElement('tr');
-        line.split(/[,;\t]/).forEach(function (cell) {
-          tr.appendChild(el(idx === 0 ? 'th' : 'td', '', cell.trim()));
+        row.forEach(function (cell) {
+          var td = el(idx === 0 ? 'th' : 'td', '', cell);
+          td.style.whiteSpace = 'pre-wrap';
+          tr.appendChild(td);
         });
         tbl.appendChild(tr);
       });
       container.appendChild(tbl);
     } else {
+      if (text.length > 400000) note(container, '预览已截断', '只显示前 40 万个字符，请下载原文件查看全文。');
       container.appendChild(el('pre', 'pv-text', text.slice(0, 400000)));
     }
   }
@@ -634,35 +861,51 @@
     var name = baseName(entry.name);
     var e = ext(name);
     container.appendChild(el('div', 'pv-entry-title', name + ' · ' + fmtSize(entry.usize)));
-    try {
-      var data = await readEntry(zip, entry, owner); check(owner);
-      if (e === 'pdf') return renderPdf(container, data, name, owner);
-      if (IMG_EXT[e]) return renderImage(container, data, name, owner);
-      if (TEXT_EXT[e]) return renderText(container, decoder.decode(data), name, e === 'csv');
-      if (e === 'docx') return renderDocx(container, await parseDocx(data, owner), name);
-      if (e === 'pptx') return renderPptx(container, await parsePptx(data, owner), name);
-      if (e === 'xlsx') return renderXlsx(container, await parseXlsx(data, owner), name);
-      if (e === 'doc') return renderLegacyDoc(container, parseLegacyDoc(data), name);
-      if (e === 'ppt') return renderLegacyPpt(container, parseLegacyPpt(data), name);
-      var action = el('button', 'btn btn-mini pv-extract', '提取并下载此文件');
-      action.type = 'button';
-      action.addEventListener('click', function () {
+    var action = el('button', 'btn btn-mini pv-extract', '提取并下载此文件');
+    action.type = 'button';
+    action.disabled = true;
+    container.appendChild(action);
+    var preview = el('div', 'pv-entry-content');
+    container.appendChild(preview);
+    var data, downloadUrl;
+    action.addEventListener('click', function () {
+      if (!data || owner.controller.signal.aborted) return;
+      try {
+        // Reuse one URL per selected entry; disposing that entry revokes it.
+        if (!downloadUrl) downloadUrl = makeBlobUrl(data, 'application/octet-stream', owner);
         var a = document.createElement('a');
-        a.href = makeBlobUrl(data, mimeOf(name), owner);
+        a.href = downloadUrl;
         a.download = name;
+        container.appendChild(a);
         a.click();
-      });
-      note(container,
-        '此格式暂不支持浏览器内预览（.' + e + '）',
-        '可点击上方按钮单独提取该文件或下载原压缩包，再用本地 Office / WPS 打开。',
-        action);
+        a.remove();
+      } catch (err) {
+        note(preview, '下载失败', err && err.message ? err.message : String(err));
+      }
+    });
+    try {
+      data = await readEntry(zip, entry, owner); check(owner);
+      action.disabled = false;
+      if (e === 'pdf') return renderPdf(preview, data, name, owner);
+      if (IMG_EXT[e]) return renderImage(preview, data, name, owner);
+      if (TEXT_EXT[e]) return renderDecodedText(preview, data, name, e === 'csv');
+      if (e === 'docx') return renderDocx(preview, await parseDocx(data, owner), name);
+      if (e === 'pptx') return renderPptx(preview, await parsePptx(data, owner), name);
+      if (e === 'xlsx') return renderXlsx(preview, await parseXlsx(data, owner), name);
+      if (e === 'doc') return renderLegacyDoc(preview, parseLegacyDoc(data), name, true);
+      if (e === 'ppt') return renderLegacyPpt(preview, parseLegacyPpt(data), name, true);
+      note(preview, '此格式暂不支持浏览器内预览（.' + e + '）',
+        '可点击上方「提取并下载此文件」单独下载，也可下载原压缩包。');
     } catch (err) {
       if (owner.controller.signal.aborted) return;
-      note(container, '预览失败', err && err.message ? err.message : String(err));
+      preview.replaceChildren();
+      note(preview, data ? '预览失败' : '无法提取此文件',
+        (err && err.message ? err.message : String(err)) +
+        (data ? ' 可点击上方「提取并下载此文件」查看原件。' : ' 请下载原压缩包后提取。'));
     }
   }
 
-  function buildTreeInto(container, entries, onPick) {
+  function buildTreeInto(container, entries, onPick, expandMatches) {
     var root = { dirs: Object.create(null), files: [] };
     entries.forEach(function (entry) {
       var parts = entry.name.split('/');
@@ -676,7 +919,7 @@
     function walk(node, host, depth) {
       Object.keys(node.dirs).sort(function (a, b) { return a.localeCompare(b, 'zh-CN'); }).forEach(function (d) {
         var det = el('details', 'pv-dir');
-        if (depth < 1) det.open = true;
+        if (expandMatches || depth < 1) det.open = true;
         det.appendChild(el('summary', '', d));
         var children = el('div', 'pv-dir-children');
         walk(node.dirs[d], children, depth + 1);
@@ -733,21 +976,21 @@
       var zip = await readZip(buf, owner); check(owner);
       search.disabled = false;
       status.textContent = name + ' · ' + zip.entries.length + ' 个文件 · ' + fmtSize(zip.bytes.length);
-      function fillTree(list) {
+      function fillTree(list, expandMatches) {
         side.innerHTML = '';
         if (!list.length) {
           side.appendChild(el('div', 'pv-empty', '没有匹配的文件'));
           return;
         }
-        buildTreeInto(side, list, function (entry) { renderEntry(stage, zip, entry); });
+        buildTreeInto(side, list, function (entry) { renderEntry(stage, zip, entry); }, expandMatches);
       }
       fillTree(zip.entries);
       search.addEventListener('input', function () {
         var q = search.value.trim().toLowerCase();
-        fillTree(q ? zip.entries.filter(function (e) { return e.name.toLowerCase().indexOf(q) !== -1; }) : zip.entries);
+        fillTree(q ? zip.entries.filter(function (e) { return e.name.toLowerCase().indexOf(q) !== -1; }) : zip.entries, !!q);
       });
       note(stage, '选择左侧文件以预览',
-        '支持 PPTX、DOCX、XLSX、老式 .ppt / .doc（文字提取）、PDF、图片与文本；纯图形化幻灯片可单独提取下载。');
+        '支持 PPTX、DOCX、XLSX、老式 .ppt / .doc（文字提取）、PDF、图片与文本；任何成功提取的条目均可单独下载。');
     } catch (err) {
       if (owner.controller.signal.aborted) return;
       status.textContent = '加载失败';
@@ -772,7 +1015,7 @@
     if (IMG_EXT[e] || TEXT_EXT[e]) {
       var data = await fetchBytes(url, entryLimit, owner); check(owner);
       if (IMG_EXT[e]) return renderImage(container, data, name, owner);
-      return renderText(container, decoder.decode(data), name, e === 'csv');
+      return renderDecodedText(container, data, name, e === 'csv');
     }
     if (e === 'docx' || e === 'pptx' || e === 'xlsx' || e === 'doc' || e === 'ppt') {
       var buf = await fetchBytes(url, entryLimit, owner); check(owner);

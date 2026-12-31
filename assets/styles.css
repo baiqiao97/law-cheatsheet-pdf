@@ -110,7 +110,7 @@ h1 .hl{color:var(--primary)}
 }
 .searchbox svg{color:var(--muted);flex:none}
 .searchbox input{
-  flex:1;border:none;outline:none;background:transparent;
+  flex:1;min-width:0;border:none;outline:none;background:transparent;
   font-family:var(--sans);font-size:14.5px;color:var(--ink);
 }
 .searchbox input::placeholder{color:var(--muted)}

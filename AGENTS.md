@@ -18,7 +18,7 @@
 | 资料总数 | 37 份 = 首页清单 33 份（其中 7 份收纳在「五科复习资料」文件夹内）+ Release v1.0 的 4 份大部头 |
 | 分类数 | 4（法学、经济法、经济法课件、美育美学） |
 | 搜索框 `#count` 初始值 | 37 份（33 份普通文件，含文件夹内文件；另有 4 份 Release 大文件。文件夹本身不计） |
-| 静态资源缓存版本 | `?v=10`（三处统一） |
+| 静态资源缓存版本 | `?v=11`（三处统一） |
 | 署名行 | `本站所有文件由gpt6.3 astra操刀整理。` |
 
 ## 1. 托管与部署
@@ -42,10 +42,10 @@ files/经济法/            经济法资料
 files/经济法课件/        经济法课件压缩包
 files/美育美学/          美育资料
 files/property-law-econ-law-cheatsheet.pdf   站外别名的背诵册
-Release v1.0             大文件（>100 MB 或体量过大）存放处，不在仓库目录里
+Release v1.0             大文件（>100 MiB 或体量过大）存放处，不在仓库目录里
 ```
 
-> 注意：README 与 `index.html` 的统计口径一致（37 份资料 / 约 1.39 GB）。涉及统计时以 `index.html` 实际条目为准，并在增删资料时两边顺手同步。
+> 注意：README 与 `index.html` 的统计口径一致（37 份资料 / 约 1.39 GiB）。涉及统计时以 `index.html` 实际条目为准，并在增删资料时两边顺手同步。
 
 ## 3. 新增 / 删除资料的标准流程（仅维护者本人适用，外部 agent 只读）
 
@@ -62,7 +62,7 @@ Release v1.0             大文件（>100 MB 或体量过大）存放处，不�
             <span class="fdate">2026-12-25</span>
           </span>
         </div>
-        <div class="fsize mono">1.23 MB</div>
+        <div class="fsize mono">1.23 MiB</div>
         <div class="fact">
           <a class="btn btn-mini dl" href="files/...编码路径....pdf" download="文件名.pdf">下载</a>
           <button class="btn btn-mini pv" type="button" data-url="files/...编码路径....pdf" data-name="文件名.pdf">预览</button>
@@ -87,7 +87,7 @@ Release v1.0             大文件（>100 MB 或体量过大）存放处，不�
 - 结构：一个 `<li class="frow is-folder" id="folder-wuke" data-name="五科复习资料" data-cat="法学" data-ext="pdf">`，内部末尾有 `<ul class="sublist" hidden>`，7 个普通 `.frow` 条目放在该子列表里。
 - 首页默认只显示这个文件夹一行，点击右侧「展开 / 收起」按钮或文件夹标题区域展开/收起。
 - `app.js` 行为：
-  - 默认状态下文件夹收起；搜索或筛选时，若子项匹配会自动展开并只显示匹配子项。
+  - 默认收起；搜索或筛选时自动展开匹配子项，但可以手动收起；改变筛选条件后自动展开，清除筛选后恢复普通浏览的折叠状态。
   - `apply()` 中 `#count` 按匹配的可下载文件计数：普通文件、文件夹子项及 Release 附件每份计 1；文件夹本身不计。
   - 深链 `?preview=<data-name>` 会自动展开所在文件夹并打开预览。
 
@@ -96,19 +96,19 @@ Release v1.0             大文件（>100 MB 或体量过大）存放处，不�
 - 零第三方依赖。ZIP 读取用自实现的中央目录解析 + 浏览器原生 `DecompressionStream('deflate-raw')`（需较新 Chrome / Edge / Firefox / Safari）。
 - 支持预览：
   - PDF：直接 iframe 原地址（ZIP 内 PDF 用 Blob URL）。
-  - ZIP：先告知需要读取整个压缩包；点击后加载目录，可筛选并预览内部文件。关闭即取消读取、释放临时数据；原包超过 64 MiB 或单条目超过 32 MiB 时请下载后本地打开。
+  - ZIP：先告知需要读取整个压缩包；点击后加载目录，可筛选并预览内部文件；搜索使用完整路径，匹配项自动展开到所在目录。校验完整中央目录，解压会核对 CRC32，条目可独立下载。关闭即取消读取、释放临时数据；原包超过 64 MiB 或单条目超过 32 MiB 时请下载后本地打开。
   - PPTX：解析 `ppt/slides/slideN.xml` 提取每页文字与配图（非原版排版）。
   - DOCX：解析 `word/document.xml` 段落与表格。
-  - XLSX：解析共享字符串与工作表为表格。
+  - XLSX：根据工作簿目录显示表名及原行列位置，支持内联和共享字符串；仅显示有限的已存储数据（32 个工作表、前 500 行/128 列、合计 24000 个单元格，另限制文本长度），不重算公式、不复原完整格式。CSV 支持带引号字段、转义引号和换行，超出显示范围有提示。
   - 老式 `.doc`（OLE2 的 WordDocument + Table 流 + PieceTable，GBK/UTF-16LE）与 `.ppt`（`PowerPoint Document` 记录树中的 TextCharsAtom / TextBytesAtom，过滤母版占位符）：**文字提取预览**。
-  - 图片、TXT / CSV / JSON / 文本。
+  - 图片、TXT / CSV / JSON / 文本。纯文本支持严格 UTF-8、带 BOM 的 UTF-16LE/BE；旧中文文本尝试 GB18030（兼容 GBK），显示推测提示；其他不可靠编码提示下载。
 - 已知边界：
   - 纯图形/图片型 PPT 没有文本记录时，会提示「未能提取到文字」，同时保留单文件提取下载按钮（不会强灌乱码）。
   - `.caj`、`.emf` 等专有格式不解析，只给提示与下载。
 
 ## 6. 改代码后的必做项（仅维护者本人适用）
 
-- **递增缓存版本号**：`index.html` 中 `styles.css?v=`、`preview.js?v=`、`app.js?v=` 三处一起改成同一个新数字（当前为 `v=10`），避免老用户浏览器缓存旧脚本。若只改 `index.html` 内容不改 JS/CSS，可不改版本号。
+- **递增缓存版本号**：`index.html` 中 `styles.css?v=`、`preview.js?v=`、`app.js?v=` 三处一起改成同一个新数字（当前为 `v=11`），避免老用户浏览器缓存旧脚本。若只改 `index.html` 内容不改 JS/CSS，可不改版本号。
 - 保持 `assets/app.js` 的预览兜底逻辑：`window.SitePreview` 不存在时仍能回退到 iframe 预览 PDF。
 - 代码风格与原文件一致（`app.js` 用 `var`/函数，`preview.js` 用 `async/await` 模块内聚）。
 
