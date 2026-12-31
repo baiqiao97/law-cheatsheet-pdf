@@ -14,6 +14,8 @@
   var pvDl = document.getElementById('pv-dl');
   var pvOpen = document.getElementById('pv-open');
   var pvClose = document.getElementById('pv-close');
+  // The matching versioned URL lives on the ordinary script tag.
+  var previewScriptUrl = document.currentScript && document.currentScript.getAttribute('data-preview-src') || 'assets/preview.js';
 
   var isPhone = (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) ||
     /Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(navigator.userAgent);
@@ -179,9 +181,109 @@
 
   /* ---------- preview modal ---------- */
   var previewTrigger = null, priorOverflow = '', background = [];
+  var previewEngine = null, enginePending = null, activePreviewEngine = null, previewRevision = 0, engineAttempts = 0;
+
+  function engineReady(engine) {
+    return engine && typeof engine.render === 'function' && typeof engine.close === 'function';
+  }
+
+  // One on-demand request at a time. A failed/slow request can be retried
+  // without making the catalogue or original download links depend on it.
+  function loadPreviewEngine() {
+    if (previewEngine) return Promise.resolve(previewEngine);
+    if (enginePending) return enginePending;
+    if (engineReady(window.SitePreview)) {
+      previewEngine = window.SitePreview;
+      return Promise.resolve(previewEngine);
+    }
+    enginePending = new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      var settled = false;
+      function finish(error) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        script.onload = script.onerror = null;
+        if (error) { script.remove(); reject(error); }
+        else resolve(window.SitePreview);
+      }
+      var timer = setTimeout(function () { finish(new Error('加载预览功能超时')); }, 18000);
+      script.async = true;
+      engineAttempts++;
+      script.src = previewScriptUrl + (engineAttempts === 1 ? '' :
+        (previewScriptUrl.indexOf('?') === -1 ? '?' : '&') + 'retry=' + engineAttempts);
+      script.onload = function () {
+        finish(engineReady(window.SitePreview) ? null : new Error('预览功能未能启动'));
+      };
+      script.onerror = function () { finish(new Error('预览功能暂时无法加载')); };
+      document.head.appendChild(script);
+    }).then(function (engine) {
+      previewEngine = engine; enginePending = null; return engine;
+    }, function (error) {
+      enginePending = null; throw error;
+    });
+    return enginePending;
+  }
+
+  function stillOpen(revision) {
+    return modal && !modal.hidden && revision === previewRevision;
+  }
+
+  function stopPreview() {
+    previewRevision++;
+    if (activePreviewEngine) activePreviewEngine.close();
+    activePreviewEngine = null;
+  }
+
+  function renderPreview(url, name) {
+    if (!pvBody) return;
+    stopPreview();
+    var revision = previewRevision;
+    var loading = document.createElement('p');
+    loading.className = 'pv-loading';
+    loading.setAttribute('role', 'status');
+    loading.textContent = '正在加载预览功能，您也可以直接下载原文件…';
+    pvBody.replaceChildren(loading);
+    var slow = setTimeout(function () {
+      if (stillOpen(revision)) loading.textContent = '网络可能较慢，仍在加载预览功能。可以关闭当前窗口，或者直接下载原文件。';
+    }, 6000);
+
+    loadPreviewEngine().then(function (engine) {
+      clearTimeout(slow);
+      if (!stillOpen(revision)) return;
+      // Keep this particular engine even if an old timed-out script
+      // subsequently completes and sets window.SitePreview again.
+      activePreviewEngine = engine;
+      return engine.render(url, name, pvBody);
+    }).catch(function (error) {
+      clearTimeout(slow);
+      if (!stillOpen(revision)) return;
+      var box = document.createElement('div');
+      box.className = 'pv-note';
+      box.setAttribute('role', 'status');
+      var title = document.createElement('div');
+      title.className = 'pv-note-title';
+      title.textContent = error && error.message ? error.message : '预览功能暂时不可用';
+      var detail = document.createElement('p');
+      detail.className = 'pv-note-detail';
+      detail.textContent = '您仍可使用上方按钮打开或下载原文件，也可以重新加载预览。';
+      var retry = document.createElement('button');
+      retry.className = 'btn btn-mini';
+      retry.type = 'button';
+      retry.textContent = '重新加载预览';
+      retry.addEventListener('click', function () {
+        if (stillOpen(revision)) {
+          renderPreview(url, name);
+          if (pvClose) pvClose.focus();
+        }
+      });
+      box.append(title, detail, retry);
+      pvBody.replaceChildren(box);
+    });
+  }
   function closeModal() {
     if (!modal || modal.hidden) return;
-    if (window.SitePreview && window.SitePreview.close) window.SitePreview.close();
+    stopPreview();
     modal.hidden = true;
     if (pvBody) pvBody.replaceChildren();
     document.body.style.overflow = priorOverflow;
@@ -210,24 +312,11 @@
       pvOpen.href = url;
       pvOpen.removeAttribute('download');
     }
-    if (pvBody) {
-      if (window.SitePreview && window.SitePreview.render) {
-        window.SitePreview.render(url, name, pvBody);
-      } else {
-        /* fallback: iframe works on phones, while <object> is often blocked */
-        pvBody.innerHTML = '';
-        var frame = document.createElement('iframe');
-        frame.src = url;
-        frame.title = name;
-        frame.setAttribute('allowfullscreen', '');
-        frame.setAttribute('loading', 'eager');
-        pvBody.appendChild(frame);
-      }
-    }
     modal.classList.toggle('is-phone', isPhone);
     modal.hidden = false;
     document.body.style.overflow = 'hidden';
     if (pvClose) pvClose.focus();
+    renderPreview(url, name);
   }
 
   if (list) {

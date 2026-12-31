@@ -18,7 +18,7 @@
 | 资料总数 | 37 份 = 首页清单 33 份（其中 7 份收纳在「五科复习资料」文件夹内）+ Release v1.0 的 4 份大部头 |
 | 分类数 | 4（法学、经济法、经济法课件、美育美学） |
 | 搜索框 `#count` 初始值 | 37 份（33 份普通文件，含文件夹内文件；另有 4 份 Release 大文件。文件夹本身不计） |
-| 静态资源缓存版本 | `?v=11`（三处统一） |
+| 静态资源缓存版本 | `?v=12`（三处统一） |
 | 署名行 | `本站所有文件由gpt6.3 astra操刀整理。` |
 
 ## 1. 托管与部署
@@ -35,7 +35,7 @@
 index.html               首页（资料清单硬编码在这里，不会自动扫描 files/ 目录）
 assets/styles.css        全站样式（含文件行、文件夹、预览弹窗样式）
 assets/app.js            搜索/分类/格式筛选、文件夹展开收起、预览弹窗调用
-assets/preview.js        通用预览引擎 window.SitePreview.render(url, name, container)
+assets/preview.js        通用预览引擎 window.SitePreview.render(url, name, container)；首次预览按需加载
 README.md                仓库说明（给人类看的概览）
 files/法学/              法学资料
 files/经济法/            经济法资料
@@ -108,8 +108,8 @@ Release v1.0             大文件（>100 MiB 或体量过大）存放处，不�
 
 ## 6. 改代码后的必做项（仅维护者本人适用）
 
-- **递增缓存版本号**：`index.html` 中 `styles.css?v=`、`preview.js?v=`、`app.js?v=` 三处一起改成同一个新数字（当前为 `v=11`），避免老用户浏览器缓存旧脚本。若只改 `index.html` 内容不改 JS/CSS，可不改版本号。
-- 保持 `assets/app.js` 的预览兜底逻辑：`window.SitePreview` 不存在时仍能回退到 iframe 预览 PDF。
+- **递增缓存版本号**：`index.html` 中 `styles.css?v=`、`preview.js?v=`、`app.js?v=` 三处（其中 `preview.js` 地址位于 app.js 标签的 `data-preview-src` 属性）一起改成同一个新数字（当前为 `v=12`），避免老用户浏览器缓存旧脚本。若只改 `index.html` 内容不改 JS/CSS，可不改版本号。
+- 保持 `assets/app.js` 的按需预览逻辑：`window.SitePreview` 加载慢或失败时有提示、可重试，并保留新标签打开及原文件下载。关闭或切换预览时不能出现旧结果。
 - 代码风格与原文件一致（`app.js` 用 `var`/函数，`preview.js` 用 `async/await` 模块内聚）。
 
 ## 7. 在本机上传 / 修改文件的推荐通道（仅维护者本人适用）
