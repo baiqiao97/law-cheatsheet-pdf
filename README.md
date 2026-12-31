@@ -5,7 +5,7 @@
 | 项目 | 地址 |
 | --- | --- |
 | 在线站点 | <https://baiqiao97.github.io/law-cheatsheet-pdf/> |
-| 资料下载 | 站点「全部资料」清单，每项均可直接下载，PDF / ZIP 等支持在线预览 |
+| 资料下载 | 首页可搜索、筛选全部 37 份资料，包括下方的 4 份大文件；站内文件可预览或下载，大文件卡片提供原附件下载 |
 | 大部头资料 | [Release v1.0](https://github.com/baiqiao97/law-cheatsheet-pdf/releases/tag/v1.0)（美育讲义、经济法学第三版、荣国权讲义、经济法课件全量包） |
 | 源码打包 | <https://github.com/baiqiao97/law-cheatsheet-pdf/archive/refs/heads/main.zip> |
 

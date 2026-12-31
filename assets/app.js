@@ -23,14 +23,24 @@
   var state = { cat: '', ext: '', q: '' };
   var userOpen = {};
 
-  function match(r) {
-    if (state.cat && r.getAttribute('data-cat') !== state.cat) return false;
-    if (state.ext && r.getAttribute('data-ext') !== state.ext) return false;
-    if (state.q) {
-      var hay = (r.getAttribute('data-name') || '') + ' ' + (r.getAttribute('data-cat') || '');
-      if (hay.indexOf(state.q) === -1) return false;
+  // Index text once. Each entry represents one downloadable file; folders are containers.
+  var releaseSection = document.getElementById('big');
+  var ordinarySection = document.getElementById('all');
+  var releaseCards = releaseSection ? Array.prototype.slice.call(releaseSection.querySelectorAll('.rcard')) : [];
+  function lower(value) { return (value || '').toLowerCase(); }
+  function searchText(el) {
+    var fields = ['data-name', 'data-cat', 'data-ext'].map(function (key) { return el.getAttribute(key) || ''; });
+    if (el.classList.contains('rcard')) {
+      el.querySelectorAll('.rtitle, .rdesc, .raset').forEach(function (node) { fields.push(node.textContent); });
     }
-    return true;
+    return lower(fields.join(' '));
+  }
+  var searchIndex = new WeakMap();
+  rows.concat(releaseCards).forEach(function (el) { searchIndex.set(el, searchText(el)); });
+  function match(el, inheritedQueryMatch) {
+    if (state.cat && el.getAttribute('data-cat') !== state.cat) return false;
+    if (state.ext && lower(el.getAttribute('data-ext')) !== lower(state.ext)) return false;
+    return !state.q || inheritedQueryMatch === true || searchIndex.get(el).indexOf(state.q) !== -1;
   }
 
   function childRows(folder) {
@@ -44,12 +54,14 @@
     folders.forEach(function (f) {
       var key = f.id || f.getAttribute('data-name');
       var kids = childRows(f);
-      var anyKid = kids.some(match);
-      var visible = match(f) || anyKid;
+      // Searching the folder title must reveal its contents, still subject to the active chips.
+      var groupQuery = !!state.q && lower(f.getAttribute('data-name')).indexOf(state.q) !== -1;
+      var hits = kids.filter(function (r) { return match(r, groupQuery); });
+      var visible = hits.length > 0;
       f.hidden = !visible;
-      var open = !!userOpen[key] || (filtering && anyKid);
+      var open = !!userOpen[key] || (filtering && visible);
       f.classList.toggle('is-open', open);
-      kids.forEach(function (r) { r.hidden = !match(r); });
+      kids.forEach(function (r) { r.hidden = hits.indexOf(r) === -1; });
       var sub = f.querySelector('.sublist');
       if (sub) sub.hidden = !open;
       var btn = f.querySelector('.folder-toggle');
@@ -58,7 +70,7 @@
         btn.classList.toggle('is-open', open);
         btn.setAttribute('aria-expanded', open ? 'true' : 'false');
       }
-      if (visible) shown++;
+      shown += hits.length;
     });
     rows.forEach(function (r) {
       if (r.classList.contains('is-folder') || r.closest('.is-folder')) return;
@@ -66,7 +78,17 @@
       r.hidden = !ok;
       if (ok) shown++;
     });
-    if (countEl) countEl.textContent = shown;
+    var ordinaryCount = shown;
+    var releaseCount = 0;
+    releaseCards.forEach(function (card) {
+      var ok = match(card);
+      card.hidden = !ok;
+      if (ok) releaseCount++;
+    });
+    shown += releaseCount;
+    if (ordinarySection) ordinarySection.hidden = filtering && ordinaryCount === 0 && releaseCount > 0;
+    if (releaseSection) releaseSection.hidden = releaseCount === 0;
+    if (countEl) countEl.textContent = shown + ' 份';
     if (emptyEl) emptyEl.hidden = shown !== 0;
   }
 
@@ -94,15 +116,29 @@
   }
 
   /* ---------- preview modal ---------- */
+  var previewTrigger = null, priorOverflow = '', background = [];
   function closeModal() {
-    if (!modal) return;
+    if (!modal || modal.hidden) return;
+    if (window.SitePreview && window.SitePreview.close) window.SitePreview.close();
     modal.hidden = true;
-    if (pvBody) pvBody.innerHTML = '';
-    document.body.style.overflow = '';
+    if (pvBody) pvBody.replaceChildren();
+    document.body.style.overflow = priorOverflow;
+    background.forEach(function (n) { n.removeAttribute('inert'); });
+    background = [];
+    if (previewTrigger && previewTrigger.isConnected) previewTrigger.focus();
+    previewTrigger = null;
   }
 
-  function openModal(url, name) {
+  function openModal(url, name, trigger) {
     if (!modal) return;
+    if (modal.hidden) {
+      priorOverflow = document.body.style.overflow;
+      background = Array.from(document.body.children).filter(function (n) {
+        return n !== modal && !/^(SCRIPT|STYLE|LINK|META)$/.test(n.tagName) && !n.hasAttribute('inert');
+      });
+      background.forEach(function (n) { n.setAttribute('inert', ''); });
+    }
+    previewTrigger = trigger;
     if (pvTitle) pvTitle.textContent = name;
     if (pvDl) {
       pvDl.href = url;
@@ -110,7 +146,7 @@
     }
     if (pvOpen) {
       pvOpen.href = url;
-      pvOpen.setAttribute('download', name);
+      pvOpen.removeAttribute('download');
     }
     if (pvBody) {
       if (window.SitePreview && window.SitePreview.render) {
@@ -129,6 +165,7 @@
     modal.classList.toggle('is-phone', isPhone);
     modal.hidden = false;
     document.body.style.overflow = 'hidden';
+    if (pvClose) pvClose.focus();
   }
 
   if (list) {
@@ -153,7 +190,7 @@
       var btn = ev.target.closest('.pv');
       if (!btn) return;
       ev.preventDefault();
-      openModal(btn.getAttribute('data-url'), btn.getAttribute('data-name'));
+      openModal(btn.getAttribute('data-url'), btn.getAttribute('data-name'), btn);
     });
   }
 
@@ -181,16 +218,20 @@
     });
   }
   document.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Escape' && modal && !modal.hidden) {
-      closeModal();
-      document.body.style.overflow = '';
+    if (!modal || modal.hidden) return;
+    if (ev.key === 'Escape') { ev.preventDefault(); closeModal(); return; }
+    if (ev.key !== 'Tab') return;
+    var items = Array.from(modal.querySelectorAll(
+      'a[href],button:not([disabled]),input:not([disabled]),summary,iframe,[tabindex="0"]'
+    )).filter(function (n) { return n.getClientRects().length > 0; });
+    if (!items.length) return;
+    var first = items[0], last = items[items.length - 1], here = document.activeElement;
+    if (ev.shiftKey && (here === first || !modal.contains(here))) {
+      ev.preventDefault(); last.focus();
+    } else if (!ev.shiftKey && (here === last || !modal.contains(here))) {
+      ev.preventDefault(); first.focus();
     }
   });
-  if (modal) {
-    modal.addEventListener('transitionend', function () {
-      document.body.style.overflow = '';
-    });
-  }
 
   apply();
 })();

@@ -4,8 +4,49 @@
 
   var decoder = new TextDecoder('utf-8');
   var parser = new DOMParser();
-  var blobUrls = [];
-  var zipCache = {};
+  var active = null;
+  var archiveLimit = 64 * 1024 * 1024, entryLimit = 32 * 1024 * 1024;
+  function scope() { return { controller: new AbortController(), urls: [], child: null, expanded: 0 }; }
+  function check(s) { if (s.controller.signal.aborted) throw new DOMException('已取消', 'AbortError'); }
+  function dispose(s) {
+    if (!s || s.controller.signal.aborted) return;
+    s.controller.abort();
+    dispose(s.child); s.child = null;
+    s.urls.forEach(function (u) { URL.revokeObjectURL(u); }); s.urls = [];
+  }
+  function close() { dispose(active); active = null; }
+  // Check the actual stream, not just the declared (possibly compressed) length.
+  async function readBytes(resp, limit, s, progress) {
+    check(s);
+    var expected = resp.headers.has('Content-Encoding') ? 0 : Number(resp.headers.get('Content-Length') || 0);
+    var msg = '文件超过在线预览上限（' + fmtSize(limit) + '）；请下载原文件。';
+    if (expected > limit) { if (resp.body) resp.body.cancel().catch(function () {}); throw new Error(msg); }
+    if (!resp.body || !resp.body.getReader) throw new Error('此浏览器不支持限量读取；请下载原文件。');
+    var reader = resp.body.getReader(), pieces = [], got = 0;
+    var out = expected > 0 && Number.isSafeInteger(expected) ? new Uint8Array(expected) : null;
+    function cancel() { reader.cancel().catch(function () {}); }
+    s.controller.signal.addEventListener('abort', cancel, { once: true });
+    try {
+      while (true) {
+        var item = await reader.read(); check(s);
+        if (item.done) break;
+        if (got + item.value.byteLength > limit) { cancel(); throw new Error(msg); }
+        if (out && got + item.value.byteLength > out.length) { pieces.push(out.subarray(0, got)); out = null; }
+        if (out) out.set(item.value, got); else pieces.push(item.value);
+        got += item.value.byteLength;
+        if (progress) progress(got, expected);
+      }
+    } finally { s.controller.signal.removeEventListener('abort', cancel); reader.releaseLock(); }
+    if (out) return got === out.length ? out.buffer : out.buffer.slice(0, got);
+    out = new Uint8Array(got);
+    var pos = 0; pieces.forEach(function (piece) { out.set(piece, pos); pos += piece.byteLength; });
+    return out.buffer;
+  }
+  async function fetchBytes(url, max, s, progress) {
+    var resp = await fetch(url, { signal: s.controller.signal });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    return readBytes(resp, max, s, progress);
+  }
 
   function ext(name) {
     var m = /\.([^.\/]+)$/.exec(name || '');
@@ -30,14 +71,10 @@
     return node;
   }
 
-  function clearBlobUrls() {
-    blobUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
-    blobUrls = [];
-  }
-
-  function makeBlobUrl(data, type) {
+  function makeBlobUrl(data, type, s) {
+    check(s);
     var url = URL.createObjectURL(new Blob([data], { type: type || 'application/octet-stream' }));
-    blobUrls.push(url);
+    s.urls.push(url);
     return url;
   }
 
@@ -51,7 +88,8 @@
 
   /* ---------- 零依赖 ZIP 读取（中央目录 + STORE / DEFLATE） ---------- */
 
-  async function readZip(buffer) {
+  async function readZip(buffer, owner) {
+    check(owner);
     var bytes = new Uint8Array(buffer);
     var dv = new DataView(buffer);
     var eocd = -1;
@@ -75,26 +113,35 @@
       var name = decoder.decode(bytes.subarray(p + 46, p + 46 + nlen));
       p += 46 + nlen + elen + clen;
       if (name.charAt(name.length - 1) === '/') continue;
+      if (entries.length >= 6000 || name.split('/').length > 50) throw new Error('目录过大，请下载原文件。');
       entries.push({ name: name, method: method, csize: csize, usize: usize, localOff: localOff });
     }
-    return { bytes: bytes, dv: dv, entries: entries };
+    return { bytes: bytes, dv: dv, entries: entries, owner: owner };
   }
 
-  async function readEntry(zip, entry) {
+  async function readEntry(zip, entry, owner) {
+    owner = owner || zip.owner; check(owner);
+    var budget = Math.min(entryLimit, archiveLimit - owner.expanded);
+    if (entry.usize > budget) throw new Error('条目太大，请下载原文件。');
     var off = entry.localOff;
     if (zip.dv.getUint32(off, true) !== 0x04034b50) throw new Error('ZIP 条目损坏');
     var nlen = zip.dv.getUint16(off + 26, true);
     var elen = zip.dv.getUint16(off + 28, true);
     var start = off + 30 + nlen + elen;
     var raw = zip.bytes.subarray(start, start + entry.csize);
-    if (entry.method === 0) return raw;
+    if (entry.method === 0) {
+      if (raw.length !== entry.usize) throw new Error('ZIP 条目长度不匹配。');
+      owner.expanded += raw.length; return raw;
+    }
     if (entry.method === 8) {
       if (typeof DecompressionStream === 'undefined') {
         throw new Error('当前浏览器不支持解压此压缩包，请升级到新版 Chrome / Edge / Firefox / Safari');
       }
       var ds = new DecompressionStream('deflate-raw');
       var stream = new Blob([raw]).stream().pipeThrough(ds);
-      return new Uint8Array(await new Response(stream).arrayBuffer());
+      var bytes = new Uint8Array(await readBytes(new Response(stream), Math.min(budget, entry.usize), owner));
+      if (bytes.length !== entry.usize) throw new Error('ZIP 条目长度不匹配。');
+      owner.expanded += bytes.length; return bytes;
     }
     throw new Error('不支持的 ZIP 压缩方式：' + entry.method);
   }
@@ -300,8 +347,8 @@
     return out.trim();
   }
 
-  async function parsePptx(data) {
-    var zip = await readZip(toArrayBuffer(data));
+  async function parsePptx(data, owner) {
+    var zip = await readZip(toArrayBuffer(data), owner);
     var byName = {};
     zip.entries.forEach(function (e) { byName[e.name] = e; });
     var slides = zip.entries.filter(function (e) {
@@ -343,7 +390,7 @@
           if (path && byName[path]) {
             var imgData = await readEntry(zip, byName[path]);
             var mime = 'image/' + (ext(path) === 'jpg' ? 'jpeg' : ext(path));
-            images.push(makeBlobUrl(imgData, mime));
+            images.push(makeBlobUrl(imgData, mime, owner));
           }
         }
       }
@@ -352,8 +399,8 @@
     return out;
   }
 
-  async function parseDocx(data) {
-    var zip = await readZip(toArrayBuffer(data));
+  async function parseDocx(data, owner) {
+    var zip = await readZip(toArrayBuffer(data), owner);
     var entry = null;
     zip.entries.forEach(function (e) { if (e.name === 'word/document.xml') entry = e; });
     if (!entry) throw new Error('DOCX 结构不完整');
@@ -393,8 +440,8 @@
     return blocks;
   }
 
-  async function parseXlsx(data) {
-    var zip = await readZip(toArrayBuffer(data));
+  async function parseXlsx(data, owner) {
+    var zip = await readZip(toArrayBuffer(data), owner);
     var byName = {};
     zip.entries.forEach(function (e) { byName[e.name] = e; });
     var shared = [];
@@ -545,19 +592,19 @@
     }
   }
 
-  function renderImage(container, data, title) {
+  function renderImage(container, data, title, owner) {
     container.appendChild(el('div', 'pv-subhead', title));
     var img = document.createElement('img');
     img.className = 'pv-image';
-    img.src = makeBlobUrl(data, mimeOf(title));
+    img.src = makeBlobUrl(data, mimeOf(title), owner);
     img.alt = title;
     container.appendChild(img);
   }
 
-  function renderPdf(container, data, title) {
+  function renderPdf(container, data, title, owner) {
     var frame = document.createElement('iframe');
     frame.className = 'pv-frame';
-    frame.src = makeBlobUrl(data, 'application/pdf');
+    frame.src = makeBlobUrl(data, 'application/pdf', owner);
     frame.title = title;
     frame.setAttribute('allowfullscreen', '');
     container.appendChild(frame);
@@ -579,27 +626,29 @@
   var TEXT_EXT = { txt: 1, md: 1, csv: 1, json: 1, xml: 1, log: 1, ini: 1, html: 1, htm: 1 };
   var IMG_EXT = { png: 1, jpg: 1, jpeg: 1, gif: 1, webp: 1, bmp: 1, svg: 1 };
 
-  async function renderEntry(container, zip, entry) {
-    clearBlobUrls();
-    container.innerHTML = '';
+  async function renderEntry(stage, zip, entry) {
+    dispose(zip.owner.child);
+    var owner = zip.owner.child = scope();
+    var container = el('div', 'pv-entry');
+    stage.replaceChildren(container);
     var name = baseName(entry.name);
     var e = ext(name);
     container.appendChild(el('div', 'pv-entry-title', name + ' · ' + fmtSize(entry.usize)));
     try {
-      var data = await readEntry(zip, entry);
-      if (e === 'pdf') return renderPdf(container, data, name);
-      if (IMG_EXT[e]) return renderImage(container, data, name);
+      var data = await readEntry(zip, entry, owner); check(owner);
+      if (e === 'pdf') return renderPdf(container, data, name, owner);
+      if (IMG_EXT[e]) return renderImage(container, data, name, owner);
       if (TEXT_EXT[e]) return renderText(container, decoder.decode(data), name, e === 'csv');
-      if (e === 'docx') return renderDocx(container, await parseDocx(data), name);
-      if (e === 'pptx') return renderPptx(container, await parsePptx(data), name);
-      if (e === 'xlsx') return renderXlsx(container, await parseXlsx(data), name);
+      if (e === 'docx') return renderDocx(container, await parseDocx(data, owner), name);
+      if (e === 'pptx') return renderPptx(container, await parsePptx(data, owner), name);
+      if (e === 'xlsx') return renderXlsx(container, await parseXlsx(data, owner), name);
       if (e === 'doc') return renderLegacyDoc(container, parseLegacyDoc(data), name);
       if (e === 'ppt') return renderLegacyPpt(container, parseLegacyPpt(data), name);
       var action = el('button', 'btn btn-mini pv-extract', '提取并下载此文件');
       action.type = 'button';
       action.addEventListener('click', function () {
         var a = document.createElement('a');
-        a.href = makeBlobUrl(data, mimeOf(name));
+        a.href = makeBlobUrl(data, mimeOf(name), owner);
         a.download = name;
         a.click();
       });
@@ -608,17 +657,18 @@
         '可点击上方按钮单独提取该文件或下载原压缩包，再用本地 Office / WPS 打开。',
         action);
     } catch (err) {
+      if (owner.controller.signal.aborted) return;
       note(container, '预览失败', err && err.message ? err.message : String(err));
     }
   }
 
   function buildTreeInto(container, entries, onPick) {
-    var root = { dirs: {}, files: [] };
+    var root = { dirs: Object.create(null), files: [] };
     entries.forEach(function (entry) {
       var parts = entry.name.split('/');
       var cur = root;
       for (var i = 0; i < parts.length - 1; i++) {
-        if (!cur.dirs[parts[i]]) cur.dirs[parts[i]] = { dirs: {}, files: [] };
+        if (!cur.dirs[parts[i]]) cur.dirs[parts[i]] = { dirs: Object.create(null), files: [] };
         cur = cur.dirs[parts[i]];
       }
       cur.files.push(entry);
@@ -649,15 +699,17 @@
     walk(root, container, 0);
   }
 
-  async function showZip(container, url, name) {
+  async function showZip(container, url, name, owner) {
     container.innerHTML = '';
     var bar = el('div', 'pv-zip-bar');
-    var status = el('span', 'pv-zip-status', '正在加载压缩包…');
+    var status = el('span', 'pv-zip-status', 'ZIP 文件预览');
     bar.appendChild(status);
     var search = document.createElement('input');
     search.type = 'search';
     search.className = 'pv-zip-search';
     search.placeholder = '筛选压缩包内文件…';
+    search.setAttribute('aria-label', '筛选压缩包内文件');
+    search.disabled = true;
     bar.appendChild(search);
     container.appendChild(bar);
 
@@ -668,35 +720,18 @@
     layout.appendChild(stage);
     container.appendChild(layout);
 
+    var start = el('button', 'btn btn-mini', '加载压缩包目录');
+    start.type = 'button';
+    note(stage, '尚未下载压缩包', '预览需先读取整个压缩包；使用移动流量时请留意文件大小。关闭预览即可取消。', start);
+    start.addEventListener('click', async function () {
+    stage.replaceChildren();
     try {
-      var zip = zipCache[url];
-      if (!zip) {
-        var resp = await fetch(url);
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        var total = parseInt(resp.headers.get('Content-Length') || '0', 10);
-        var buf;
-        if (resp.body && total) {
-          var reader = resp.body.getReader();
-          var chunks = [];
-          var gotten = 0;
-          while (true) {
-            var step = await reader.read();
-            if (step.done) break;
-            chunks.push(step.value);
-            gotten += step.value.length;
-            status.textContent = '正在下载 ' + fmtSize(gotten) + ' / ' + fmtSize(total) + '…';
-          }
-          var merged = new Uint8Array(gotten);
-          var pos = 0;
-          chunks.forEach(function (c) { merged.set(c, pos); pos += c.length; });
-          buf = merged.buffer;
-        } else {
-          buf = await resp.arrayBuffer();
-        }
-        status.textContent = '正在解析目录…';
-        zip = await readZip(buf);
-        zipCache[url] = zip;
-      }
+      status.textContent = '正在加载压缩包…';
+      var buf = await fetchBytes(url, archiveLimit, owner, function (n, total) {
+        status.textContent = '正在下载 ' + fmtSize(n) + (total ? ' / ' + fmtSize(total) : '') + '…';
+      });
+      var zip = await readZip(buf, owner); check(owner);
+      search.disabled = false;
       status.textContent = name + ' · ' + zip.entries.length + ' 个文件 · ' + fmtSize(zip.bytes.length);
       function fillTree(list) {
         side.innerHTML = '';
@@ -714,14 +749,16 @@
       note(stage, '选择左侧文件以预览',
         '支持 PPTX、DOCX、XLSX、老式 .ppt / .doc（文字提取）、PDF、图片与文本；纯图形化幻灯片可单独提取下载。');
     } catch (err) {
+      if (owner.controller.signal.aborted) return;
       status.textContent = '加载失败';
       note(stage, '压缩包加载失败', err && err.message ? err.message : String(err));
     }
+    }, { once: true });
   }
 
-  async function renderDirect(container, url, name) {
+  async function renderDirect(container, url, name, owner) {
     var e = ext(name);
-    if (e === 'zip') return showZip(container, url, name);
+    if (e === 'zip') return showZip(container, url, name, owner);
     if (e === 'pdf') {
       var frame = document.createElement('iframe');
       frame.className = 'pv-frame';
@@ -733,19 +770,15 @@
       return;
     }
     if (IMG_EXT[e] || TEXT_EXT[e]) {
-      var resp = await fetch(url);
-      if (!resp.ok) throw new Error('HTTP ' + resp.status);
-      var data = await resp.arrayBuffer();
-      if (IMG_EXT[e]) return renderImage(container, data, name);
+      var data = await fetchBytes(url, entryLimit, owner); check(owner);
+      if (IMG_EXT[e]) return renderImage(container, data, name, owner);
       return renderText(container, decoder.decode(data), name, e === 'csv');
     }
     if (e === 'docx' || e === 'pptx' || e === 'xlsx' || e === 'doc' || e === 'ppt') {
-      var r = await fetch(url);
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      var buf = await r.arrayBuffer();
-      if (e === 'docx') return renderDocx(container, await parseDocx(buf), name);
-      if (e === 'pptx') return renderPptx(container, await parsePptx(buf), name);
-      if (e === 'xlsx') return renderXlsx(container, await parseXlsx(buf), name);
+      var buf = await fetchBytes(url, entryLimit, owner); check(owner);
+      if (e === 'docx') return renderDocx(container, await parseDocx(buf, owner), name);
+      if (e === 'pptx') return renderPptx(container, await parsePptx(buf, owner), name);
+      if (e === 'xlsx') return renderXlsx(container, await parseXlsx(buf, owner), name);
       if (e === 'doc') return renderLegacyDoc(container, parseLegacyDoc(buf), name);
       return renderLegacyPpt(container, parseLegacyPpt(buf), name);
     }
@@ -755,15 +788,19 @@
   }
 
   window.SitePreview = {
-    render: async function (url, name, container) {
-      clearBlobUrls();
-      container.innerHTML = '';
+    close: close,
+    render: async function (url, name, host) {
+      close(); var owner = active = scope();
+      var container = el('div', 'pv-view');
+      host.replaceChildren(container);
       var loading = el('div', 'pv-loading', '正在加载预览…');
       container.appendChild(loading);
       try {
-        await renderDirect(container, url, name);
+        await renderDirect(container, url, name, owner);
+        check(owner);
         if (loading.parentNode) loading.parentNode.removeChild(loading);
       } catch (err) {
+        if (owner.controller.signal.aborted) return;
         container.innerHTML = '';
         note(container, '预览失败', err && err.message ? err.message : String(err));
       }

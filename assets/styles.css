@@ -8,9 +8,9 @@
   --muted:#7c7a72;
   --primary:#2f6f5e;
   --primary-soft:rgba(47,111,94,.09);
-  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC",serif;
-  --sans:"Outfit","Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
-  --mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","Noto Serif CJK SC","SimSun",ui-serif,serif;
+  --sans:"Outfit",system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;
   --shadow:0 2px 8px rgba(0,0,0,.04);
   --shadow-lg:0 4px 16px -2px rgba(0,0,0,.06);
 }
