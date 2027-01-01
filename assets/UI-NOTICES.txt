@@ -25,3 +25,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Gallery edition: independently implemented in ordinary HTML/CSS/JS. No new vendor
+runtime, fonts, icons, copied artwork or remote assets. The six reference sources:
+React Bits, Stack — layered navigation; here: fixed shelf with an explicit button,
+no drag required. https://reactbits.dev/components/stack
+Aceternity UI, Bento Grid — unequal task tiles, without its React implementation:
+https://ui.aceternity.com/components/bento-grid
+Motion Primitives, Animated Background — moving selection for card/list controls:
+https://github.com/ibelick/motion-primitives/blob/main/components/core/animated-background.tsx
+Cult UI, Folded Card — physical index card with a folded corner:
+https://www.cult-ui.com/docs/components/folded-card
+Animate UI, Tabs — orientation and selected states; here two native pressed
+buttons represent a layout choice, not ARIA tab panels:
+https://animate-ui.com/docs/primitives/radix-ui/tabs
+Libraries.dev, Border Beam — a short ink line on search focus, not continuous animation:
+https://libraries.dev/
+The v1 pointer spotlight has been removed; its MIT notice is retained for history.

@@ -379,33 +379,28 @@
     }
   });
 
+  // Reading desk v2: opt-in interaction; direct PDF links and the full catalogue survive without scripts.
+  var turn=document.getElementById('turn-book'), shelf=document.getElementById('shelf-status');
+  var books=Array.from(document.querySelectorAll('.bookwell .book')), activeBook=0;
+  if(turn && books.length>1){turn.hidden=false;turn.addEventListener('click',function(){
+    activeBook=(activeBook+1)%books.length;
+    books.forEach(function(b,i){var d=(i-activeBook+books.length)%books.length;
+      b.dataset.depth=String(d);b.toggleAttribute('inert',d!==0);
+      if(d){b.tabIndex=-1;b.setAttribute('aria-hidden','true')}else{b.removeAttribute('tabindex');b.removeAttribute('aria-hidden')}
+    });
+    shelf.textContent=String(activeBook+1).padStart(2,'0')+' / '+String(books.length).padStart(2,'0')+' · '+books[activeBook].querySelector('.book-title').firstChild.nodeValue;
+  })}
+  var viewBox=document.getElementById('view-control');
+  if(viewBox && list){var mode='cards';try{if(localStorage.getItem('law-room.view')==='list')mode='list'}catch(e){}
+    function setView(v){list.dataset.view=v;viewBox.dataset.view=v;viewBox.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.view===v))})}
+    setView(mode);viewBox.hidden=false;viewBox.addEventListener('click',function(e){var b=e.target.closest('button[data-view]');if(!b)return;setView(b.dataset.view);try{localStorage.setItem('law-room.view',b.dataset.view)}catch(err){}});
+  }
+  document.querySelectorAll('[data-quick]').forEach(function(b){b.hidden=false;b.addEventListener('click',function(){
+    if(!q)return;clearFilters();q.value=b.dataset.quick;q.dispatchEvent(new Event('input',{bubbles:true}));
+    var t=ordinarySection&&!ordinarySection.hidden?ordinarySection:releaseSection;if(t){t.tabIndex=-1;t.focus({preventScroll:true});t.scrollIntoView({block:'start'})}
+  })});
+  if(q){q.addEventListener('keydown',function(e){if(e.key!=='Enter')return;
+    var t=ordinarySection&&!ordinarySection.hidden?ordinarySection:releaseSection;if(t){e.preventDefault();t.tabIndex=-1;t.focus({preventScroll:true});t.scrollIntoView({block:'start'})}
+  })}
   apply();
-})();
-
-
-// Reading-room spotlight, a buildless adaptation of Motion Primitives' Spotlight
-// (MIT, copyright 2024 ibelick). See assets/UI-NOTICES.txt.
-(function () {
-  var cover = document.querySelector('.archive-cover');
-  if (!cover || !window.matchMedia) return;
-  var enabled = matchMedia('(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference)');
-  var frame = 0, x = 0, y = 0;
-  function paint() {
-    frame = 0;
-    if (!enabled.matches) return;
-    var rect = cover.getBoundingClientRect();
-    cover.style.setProperty('--light-x', (x - rect.left) + 'px');
-    cover.style.setProperty('--light-y', (y - rect.top) + 'px');
-    cover.setAttribute('data-lit', '');
-  }
-  function clear() {
-    cancelAnimationFrame(frame); frame = 0; cover.removeAttribute('data-lit');
-  }
-  cover.addEventListener('pointermove', function (event) {
-    if (!enabled.matches || event.pointerType === 'touch') return;
-    x = event.clientX; y = event.clientY;
-    if (!frame) frame = requestAnimationFrame(paint);
-  }, { passive: true });
-  cover.addEventListener('pointerleave', clear);
-  if (enabled.addEventListener) enabled.addEventListener('change', clear);
 })();
