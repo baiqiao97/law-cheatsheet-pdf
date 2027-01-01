@@ -443,5 +443,11 @@ body{font-size:1rem}
  .frow .fact{justify-content:flex-start}.finder{padding:.8rem}
 }
 @media(max-width:360px){.archive-cover{padding:1rem}.hero,.block,.foot-inner{padding-inline:.65rem}.archive-cover .btn{font-size:.82rem;padding:.46rem .6rem}.frow{grid-template-columns:minmax(0,1fr) auto}}
+/* Keep the original bookplate visible beside the controls on small phones,
+   never in the search/list area or on top of text. */
+@media(max-width:540px){
+ .archive-cover .archive-art{display:block;position:absolute;right:clamp(.4rem,2.5vw,1rem);bottom:1.1rem;width:clamp(4.6rem,21vw,6.4rem);pointer-events:none}
+ .archive-cover .cta{max-width:calc(100% - clamp(4.8rem,22vw,6.6rem))}
+}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{scroll-behavior:auto!important;animation:none!important;transition:none!important}.btn:hover,.btn:active,.chip:active{transform:none!important}}
 @media print{.archive-cover{display:block;background:#fff;box-shadow:none;padding:0}.archive-cover h1,.archive-cover .eyebrow,.archive-cover .lede{color:#111}.archive-art,.archive-cover::before,.archive-cover::after,.archive-cover .cta{display:none}}
