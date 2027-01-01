@@ -381,3 +381,31 @@
 
   apply();
 })();
+
+
+// Reading-room spotlight, a buildless adaptation of Motion Primitives' Spotlight
+// (MIT, copyright 2024 ibelick). See assets/UI-NOTICES.txt.
+(function () {
+  var cover = document.querySelector('.archive-cover');
+  if (!cover || !window.matchMedia) return;
+  var enabled = matchMedia('(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference)');
+  var frame = 0, x = 0, y = 0;
+  function paint() {
+    frame = 0;
+    if (!enabled.matches) return;
+    var rect = cover.getBoundingClientRect();
+    cover.style.setProperty('--light-x', (x - rect.left) + 'px');
+    cover.style.setProperty('--light-y', (y - rect.top) + 'px');
+    cover.setAttribute('data-lit', '');
+  }
+  function clear() {
+    cancelAnimationFrame(frame); frame = 0; cover.removeAttribute('data-lit');
+  }
+  cover.addEventListener('pointermove', function (event) {
+    if (!enabled.matches || event.pointerType === 'touch') return;
+    x = event.clientX; y = event.clientY;
+    if (!frame) frame = requestAnimationFrame(paint);
+  }, { passive: true });
+  cover.addEventListener('pointerleave', clear);
+  if (enabled.addEventListener) enabled.addEventListener('change', clear);
+})();
