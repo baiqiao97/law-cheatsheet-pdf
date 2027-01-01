@@ -109,6 +109,9 @@
     if (ordinarySection) ordinarySection.hidden = filtering && ordinaryCount === 0 && releaseCount > 0;
     if (releaseSection) releaseSection.hidden = releaseCount === 0;
     if (countEl) countEl.textContent = shown + ' 份';
+    var vb=document.getElementById('view-control');if(vb)vb.hidden=ordinarySection.hidden;
+    document.querySelectorAll('[data-quick]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.quick===state.q))});
+    var fc=document.getElementById('filter-caption');if(fc)fc.textContent=[state.cat,state.ext].filter(Boolean).join(' · ');
     if (emptyEl) emptyEl.hidden = shown !== 0;
   }
 
@@ -380,16 +383,12 @@
   });
 
   // Reading desk v2: opt-in interaction; direct PDF links and the full catalogue survive without scripts.
-  var turn=document.getElementById('turn-book'), shelf=document.getElementById('shelf-status');
-  var books=Array.from(document.querySelectorAll('.bookwell .book')), activeBook=0;
-  if(turn && books.length>1){turn.hidden=false;turn.addEventListener('click',function(){
-    activeBook=(activeBook+1)%books.length;
-    books.forEach(function(b,i){var d=(i-activeBook+books.length)%books.length;
-      b.dataset.depth=String(d);b.toggleAttribute('inert',d!==0);
-      if(d){b.tabIndex=-1;b.setAttribute('aria-hidden','true')}else{b.removeAttribute('tabindex');b.removeAttribute('aria-hidden')}
-    });
-    shelf.textContent=String(activeBook+1).padStart(2,'0')+' / '+String(books.length).padStart(2,'0')+' · '+books[activeBook].querySelector('.book-title').firstChild.nodeValue;
-  })}
+  var panel=document.getElementById('filters'), keyHint=document.getElementById('search-key');
+  if(panel && window.matchMedia){var wide=matchMedia('(min-width:881px)');
+    function syncWidth(){panel.open=wide.matches;if(keyHint)keyHint.hidden=!wide.matches}
+    syncWidth();if(wide.addEventListener)wide.addEventListener('change',syncWidth);else if(wide.addListener)wide.addListener(syncWidth);
+  }
+  document.addEventListener('keydown',function(e){if(e.key!=='/'||e.metaKey||e.ctrlKey||e.altKey||!q||!modal.hidden||e.target.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))return;e.preventDefault();q.focus()});
   var viewBox=document.getElementById('view-control');
   if(viewBox && list){var mode='cards';try{if(localStorage.getItem('law-room.view')==='list')mode='list'}catch(e){}
     function setView(v){list.dataset.view=v;viewBox.dataset.view=v;viewBox.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.view===v))})}
